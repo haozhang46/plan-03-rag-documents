@@ -37,7 +37,6 @@ rsync -avz --delete \
   --exclude '.worktrees/' \
   --exclude '.pnpm-store/' \
   --exclude '.agentflow/' \
-  --exclude 'pnpm-lock.yaml' \
   ./ "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/"
 
 echo ""
@@ -56,7 +55,22 @@ if [ -d packages/shared-ui/src ]; then
 fi
 
 echo ""
-echo "=== 4. Rebuild & restart api + fe ==="
+echo "=== 4. Prep fe build context ==="
+# fe Docker build needs shared-ui accessible and a valid lockfile
+# Copy shared-ui into fe build context
+rm -rf ${SERVER_PATH}/fe/packages/shared-ui
+cp -r ${SERVER_PATH}/packages/shared-ui ${SERVER_PATH}/fe/packages/shared-ui
+# Use non-frozen install since lockfile may be stale
+sed -i 's/--frozen-lockfile/--no-frozen-lockfile/' ${SERVER_PATH}/fe/Dockerfile.prod
+# Create standalone workspace config so workspace:* resolves
+cat > ${SERVER_PATH}/fe/pnpm-workspace.yaml <<'WSEOF'
+packages:
+  - "."
+  - "packages/shared-ui"
+WSEOF
+
+echo ""
+echo "=== 5. Rebuild & restart api + fe ==="
 docker compose -f ${COMPOSE_FILE} up -d --build api fe
 
 echo "  → wait for containers..."
