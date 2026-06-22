@@ -23,18 +23,21 @@ echo "=== 2. Rsync code to server ==="
 cd "$REPO_ROOT"
 rsync -avz --delete \
   --exclude '.git' \
-  --exclude 'node_modules' \
-  --exclude '__pycache__' \
+  --exclude '.env' \
+  --exclude 'node_modules/' \
+  --exclude '__pycache__/' \
   --exclude '*.pyc' \
-  --exclude '.venv' \
-  --exclude '.output' \
-  --exclude 'out' \
-  --exclude 'dist' \
-  --exclude '.nuxt' \
-  --exclude '*.egg-info' \
-  --exclude 'backend/agent_flow_backend.egg-info' \
-  --exclude '.claude' \
-  --exclude '.worktrees' \
+  --exclude '.venv/' \
+  --exclude '.output/' \
+  --exclude 'out/' \
+  --exclude 'dist/' \
+  --exclude '.nuxt/' \
+  --exclude '*.egg-info/' \
+  --exclude '.claude/' \
+  --exclude '.worktrees/' \
+  --exclude '.pnpm-store/' \
+  --exclude '.agentflow/' \
+  --exclude 'pnpm-lock.yaml' \
   ./ "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/"
 
 echo ""
