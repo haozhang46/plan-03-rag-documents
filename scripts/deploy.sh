@@ -58,9 +58,12 @@ echo ""
 echo "=== 4. Prep fe build context ==="
 # fe Docker build needs shared-ui accessible and a valid lockfile
 # Copy shared-ui into fe build context
+mkdir -p ${SERVER_PATH}/fe/packages
 rm -rf ${SERVER_PATH}/fe/packages/shared-ui
 cp -r ${SERVER_PATH}/packages/shared-ui ${SERVER_PATH}/fe/packages/shared-ui
-# Use non-frozen install since lockfile may be stale
+# Remove COPY of pnpm-lock.yaml since it's not in rsync — pnpm will generate one
+sed -i 's/COPY package.json pnpm-lock.yaml/COPY package.json/' ${SERVER_PATH}/fe/Dockerfile.prod
+# Use non-frozen install since we're generating a fresh lockfile
 sed -i 's/--frozen-lockfile/--no-frozen-lockfile/' ${SERVER_PATH}/fe/Dockerfile.prod
 # Create standalone workspace config so workspace:* resolves
 cat > ${SERVER_PATH}/fe/pnpm-workspace.yaml <<'WSEOF'
