@@ -5,68 +5,54 @@ set -euo pipefail
 # Agent Flow Container — Deploy to 1.14.158.173
 # ============================================================
 # Usage: ./scripts/deploy.sh
-# Prerequisites:
-#   - SSH key configured for root@1.14.158.173
-#   - Docker & Docker Compose installed on server
+# Uses rsync to push code directly (server has no GitHub access)
 
 SERVER_HOST="1.14.158.173"
 SERVER_USER="root"
 SERVER_PATH="/root/agentFlowContainer"
 COMPOSE_FILE="docker-compose.server.yml"
-REPO_URL="https://github.com/haozhang46/plan-03-rag-documents.git"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-echo "=== 1. Push shared-ui submodule ==="
+echo "=== 1. Push shared-ui submodule to GitHub ==="
 cd "$REPO_ROOT/packages/shared-ui"
 git push origin main 2>&1 || echo "  (already up to date)"
 
-echo "=== 2. Push parent repo ==="
+echo ""
+echo "=== 2. Rsync code to server ==="
 cd "$REPO_ROOT"
-git push origin main 2>&1 || echo "  (already up to date)"
+rsync -avz --delete \
+  --exclude '.git' \
+  --exclude 'node_modules' \
+  --exclude '__pycache__' \
+  --exclude '*.pyc' \
+  --exclude '.venv' \
+  --exclude '.output' \
+  --exclude 'out' \
+  --exclude 'dist' \
+  --exclude '.nuxt' \
+  --exclude '*.egg-info' \
+  --exclude 'backend/agent_flow_backend.egg-info' \
+  --exclude '.claude' \
+  --exclude '.worktrees' \
+  ./ "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/"
 
-echo "=== 3. SSH → deploy ==="
+echo ""
+echo "=== 3. Init shared-ui submodule on server (if needed) ==="
 ssh "${SERVER_USER}@${SERVER_HOST}" <<ENDSSH
 set -e
-
-# First time setup: if .git is missing, clone into a temp dir and move .git
-if [ ! -d ${SERVER_PATH}/.git ]; then
-  echo "  → repo missing .git — initializing"
-  if [ -d /root/repo-temp ]; then
-    rm -rf /root/repo-temp
-  fi
-  git clone ${REPO_URL} /root/repo-temp
-  # Preserve .env and other runtime files before replacing
-  if [ -f ${SERVER_PATH}/.env ]; then
-    cp ${SERVER_PATH}/.env /root/repo-temp/.env
-  fi
-  if [ -f ${SERVER_PATH}/docker-compose.server.yml ]; then
-    cp ${SERVER_PATH}/docker-compose.server.yml /root/repo-temp/docker-compose.server.yml
-  fi
-  if [ -d ${SERVER_PATH}/config ]; then
-    cp -r ${SERVER_PATH}/config /root/repo-temp/ 2>/dev/null || true
-  fi
-  rm -rf ${SERVER_PATH}
-  mv /root/repo-temp ${SERVER_PATH}
-  echo "  ✓ repo initialized"
-fi
-
 cd ${SERVER_PATH}
 
-# Ensure git user is set (required for merge commits)
-git config user.email "deploy@agentflow.local" 2>/dev/null || true
-git config user.name "deploy-bot" 2>/dev/null || true
+# Initialize shared-ui submodule as a regular directory from the rsync'ed files
+# (server can't clone from GitHub, but rsync already copied the content)
+if [ -d packages/shared-ui/src ]; then
+  # Rsync already delivered the submodule content — mark it as valid
+  if [ ! -f packages/shared-ui/.git ]; then
+    echo "  → shared-ui content delivered via rsync (OK)"
+  fi
+fi
 
-# Rewrite SSH submodule URLs to HTTPS (server has no SSH key)
-git config --global url."https://github.com/".insteadOf git@github.com: 2>/dev/null || true
-
-echo "  → git fetch + reset"
-git fetch origin main
-git reset --hard FETCH_HEAD
-
-echo "  → update submodules"
-git submodule update --init --recursive
-
+echo ""
 echo "=== 4. Rebuild & restart api + fe ==="
 docker compose -f ${COMPOSE_FILE} up -d --build api fe
 
