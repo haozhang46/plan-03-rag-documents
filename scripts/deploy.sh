@@ -61,10 +61,36 @@ echo "=== 4. Prep fe build context ==="
 mkdir -p ${SERVER_PATH}/fe/packages
 rm -rf ${SERVER_PATH}/fe/packages/shared-ui
 cp -r ${SERVER_PATH}/packages/shared-ui ${SERVER_PATH}/fe/packages/shared-ui
-# Remove COPY of pnpm-lock.yaml since it's not in rsync — pnpm will generate one
-sed -i 's/COPY package.json pnpm-lock.yaml/COPY package.json/' ${SERVER_PATH}/fe/Dockerfile.prod
-# Use non-frozen install since we're generating a fresh lockfile
-sed -i 's/--frozen-lockfile/--no-frozen-lockfile/' ${SERVER_PATH}/fe/Dockerfile.prod
+# Rewrite Dockerfile: COPY all files BEFORE pnpm install so workspace + shared-ui are visible
+cat > ${SERVER_PATH}/fe/Dockerfile.prod <<'DEOF'
+FROM node:20-slim AS builder
+
+WORKDIR /app
+
+RUN npm install -g pnpm@9
+
+COPY . .
+
+ARG NUXT_PUBLIC_API_BASE=http://localhost:8000
+ARG NUXT_PUBLIC_DEFAULT_FLOW_ID=default
+ENV NUXT_PUBLIC_API_BASE=$NUXT_PUBLIC_API_BASE
+ENV NUXT_PUBLIC_DEFAULT_FLOW_ID=$NUXT_PUBLIC_DEFAULT_FLOW_ID
+
+RUN pnpm install --no-frozen-lockfile
+RUN pnpm build
+
+FROM node:20-slim
+
+WORKDIR /app
+
+COPY --from=builder /app/.output ./.output
+
+ENV PORT=3000
+ENV HOST=0.0.0.0
+EXPOSE 3000
+
+CMD ["node", ".output/server/index.mjs"]
+DEOF
 # Create standalone workspace config so workspace:* resolves
 cat > ${SERVER_PATH}/fe/pnpm-workspace.yaml <<'WSEOF'
 packages:
