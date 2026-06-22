@@ -37,13 +37,15 @@ rsync -avz --delete \
   --exclude '.worktrees/' \
   --exclude '.pnpm-store/' \
   --exclude '.agentflow/' \
-  ./ "${SERVER_USER}@${SERVER_HOST}:${SERVER_PATH}/"
+  --exclude 'fe/packages/' \
+  --exclude 'fe/pnpm-workspace.yaml' \
+  ./ "${SERVER_USER}@${SERVER_HOST}:/root/agentFlowContainer/"
 
 echo ""
 echo "=== 3. Init shared-ui submodule on server (if needed) ==="
-ssh "${SERVER_USER}@${SERVER_HOST}" <<ENDSSH
+ssh "${SERVER_USER}@${SERVER_HOST}" <<'ENDSSH'
 set -e
-cd ${SERVER_PATH}
+cd /root/agentFlowContainer
 
 # Initialize shared-ui submodule as a regular directory from the rsync'ed files
 # (server can't clone from GitHub, but rsync already copied the content)
@@ -58,11 +60,11 @@ echo ""
 echo "=== 4. Prep fe build context ==="
 # fe Docker build needs shared-ui accessible and a valid lockfile
 # Copy shared-ui into fe build context
-mkdir -p ${SERVER_PATH}/fe/packages
-rm -rf ${SERVER_PATH}/fe/packages/shared-ui
-cp -r ${SERVER_PATH}/packages/shared-ui ${SERVER_PATH}/fe/packages/shared-ui
+mkdir -p /root/agentFlowContainer/fe/packages
+rm -rf /root/agentFlowContainer/fe/packages/shared-ui
+cp -r /root/agentFlowContainer/packages/shared-ui /root/agentFlowContainer/fe/packages/shared-ui
 # Rewrite Dockerfile: COPY all files BEFORE pnpm install so workspace + shared-ui are visible
-cat > ${SERVER_PATH}/fe/Dockerfile.prod <<'DEOF'
+cat > /root/agentFlowContainer/fe/Dockerfile.prod <<'DEOF'
 FROM node:20-slim AS builder
 
 WORKDIR /app
@@ -92,7 +94,7 @@ EXPOSE 3000
 CMD ["node", ".output/server/index.mjs"]
 DEOF
 # Create standalone workspace config so workspace:* resolves
-cat > ${SERVER_PATH}/fe/pnpm-workspace.yaml <<'WSEOF'
+cat > /root/agentFlowContainer/fe/pnpm-workspace.yaml <<'WSEOF'
 packages:
   - "."
   - "packages/shared-ui"
@@ -100,7 +102,7 @@ WSEOF
 
 echo ""
 echo "=== 5. Rebuild & restart api + fe ==="
-docker compose -f ${COMPOSE_FILE} up -d --build api fe
+docker compose -f docker-compose.server.yml up -d --build api fe
 
 echo "  → wait for containers..."
 sleep 8
@@ -111,7 +113,7 @@ curl -s -o /dev/null -w "  fe HTTP %{http_code}" http://localhost:3000/ && echo 
 
 echo ""
 echo "=== containers ==="
-docker compose -f ${COMPOSE_FILE} ps --format "table {{.Name}}\t{{.Status}}\t{{.Ports}}"
+docker compose -f docker-compose.server.yml ps --format "table {{.Name}}\t{{.Status}}\t{{.Ports}}"
 ENDSSH
 
 echo ""
