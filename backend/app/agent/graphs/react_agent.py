@@ -1,13 +1,59 @@
+import socket
 from typing import Literal
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
 from app.agent.state import AgentState
 from app.agent.tools.desktop.tools import build_desktop_tools
+from app.agent.tools.general import build_general_tools
 from app.config import get_settings
 from app.llm.factory import get_chat_model
+
+
+def _executor_alive() -> bool:
+    """Probe the executor port to check if it's running before registering tools."""
+    settings = get_settings()
+    url = settings.desktop_executor_url
+    # Parse host:port from URL like http://127.0.0.1:17351
+    hostport = url.rsplit("://", 1)[-1].rsplit("/", 1)[0]
+    if ":" not in hostport:
+        return False
+    host, port_str = hostport.rsplit(":", 1)
+    try:
+        port = int(port_str)
+        with socket.create_connection((host, port), timeout=2):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def _detect_tool_loop(state: AgentState) -> bool:
+    """Detect if the same tool has been called consecutively too many times."""
+    messages = state["messages"]
+    max_loops = get_settings().react_max_tool_loops
+
+    # Walk backwards through AIMessages with tool_calls
+    recent_tools: list[str] = []
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage) and msg.tool_calls:
+            for tc in msg.tool_calls:
+                recent_tools.append(tc.get("name", ""))
+        if len(recent_tools) >= max_loops:
+            break
+
+    if not recent_tools:
+        return False
+    # Only flag if we actually found enough consecutive calls
+    if len(recent_tools) < max_loops:
+        return False
+
+    # Check if the last N tool calls are all the same tool
+    first = recent_tools[0]
+    if all(t == first for t in recent_tools[:max_loops]):
+        return True
+    return False
 
 
 def _should_continue(state: AgentState) -> Literal["tools", "__end__"]:
@@ -22,7 +68,13 @@ def _should_continue(state: AgentState) -> Literal["tools", "__end__"]:
         return END
     last = messages[-1]
     if isinstance(last, AIMessage) and last.tool_calls:
+        # B: detect consecutive same-tool loop
+        if _detect_tool_loop(state):
+            return END
         return "tools"
+    # Empty response → break loop instead of repeating
+    if isinstance(last, AIMessage) and (not last.content or not last.content.strip()):
+        return END
     return END
 
 
@@ -30,15 +82,60 @@ def _increment_iteration(state: AgentState) -> dict:
     return {"react_iteration": (state.get("react_iteration") or 0) + 1}
 
 
+def _all_tools() -> list:
+    tools = build_general_tools()
+    if _executor_alive():
+        tools += build_desktop_tools()
+    return tools
+
+
+def _build_system_prompt(has_desktop: bool) -> str:
+    lines = [
+        "You are a helpful AI assistant with access to tools.",
+        "",
+        "IMPORTANT: Always think step by step before calling a tool. Show your reasoning:",
+        "- What the user is asking",
+        "- What information you need",
+        "- Which tool to use and why",
+        "- What the results mean",
+        "",
+        "You have the following capabilities:",
+        "• web_search(query) - search the internet for current information",
+        "• bilibili_search(keyword) - search Bilibili for videos",
+        "• run_python(code) - execute Python code for calculations or data analysis",
+        "• create_plan(steps) - break down complex tasks into steps",
+    ]
+    if has_desktop:
+        lines.append("• read_file, list_dir, git_status, git_diff, run_shell - workspace tools")
+    lines.extend([
+        "• find_skill, create_skill, find_skill_online, install_skill - skill management",
+        "",
+        "When you get results from a tool, analyze them and provide a clear answer to the user.",
+        "",
+        "CRITICAL: Do NOT call the same tool repeatedly with the same intent.",
+        "Once you have relevant results from a search, synthesize them into your final answer.",
+        "Re-searching when you already have the information wastes time and confuses the user.",
+    ])
+    return "\n".join(lines)
+
+
 async def _call_model(state: AgentState) -> dict:
-    tools = build_desktop_tools()
+    tools = _all_tools()
     model = get_chat_model().bind_tools(tools)
-    response = await model.ainvoke(state["messages"])
-    return {"messages": [response]}
+    # Build system prompt dynamically based on available tools
+    has_desktop = any(t.name in ("read_file", "run_shell") for t in tools)
+    system_prompt = _build_system_prompt(has_desktop)
+    messages = [SystemMessage(content=system_prompt)] + state["messages"]
+    full: AIMessage | None = None
+    async for chunk in model.astream(messages):
+        full = chunk if full is None else full + chunk
+    if full is None:
+        return {"messages": [AIMessage(content="")]}
+    return {"messages": [full]}
 
 
 def build_react_graph(checkpointer=None):
-    tools = build_desktop_tools()
+    tools = _all_tools()
     tool_node = ToolNode(tools)
 
     graph = StateGraph(AgentState)

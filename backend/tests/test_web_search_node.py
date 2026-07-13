@@ -69,13 +69,14 @@ def test_web_search_node_swallows_errors(monkeypatch):
 
     with patch("app.agent.nodes.web_search.SearXNGClient") as mock_cls:
         mock_cls.return_value.search.side_effect = RuntimeError("down")
-        out = web_search_node(
-            {
-                "messages": [HumanMessage(content="query")],
-                "use_web_search": True,
-            },
-            {"configurable": {}},
-        )
+        with patch("app.agent.nodes.web_search.bing_search", return_value=[]):
+            out = web_search_node(
+                {
+                    "messages": [HumanMessage(content="query")],
+                    "use_web_search": True,
+                },
+                {"configurable": {}},
+            )
 
     assert out == {}
     get_settings.cache_clear()

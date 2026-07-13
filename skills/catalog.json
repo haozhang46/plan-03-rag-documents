@@ -1,0 +1,48 @@
+{
+  "version": "1.0",
+  "source": "AgentFlow Built-in Catalog",
+  "skills": [
+    {
+      "name": "web-researcher",
+      "description": "Research topics using web search and compile structured summaries",
+      "url": "https://raw.githubusercontent.com/agentflow/skills/main/web-researcher/SKILL.md",
+      "triggers": ["research", "search", "summarize"]
+    },
+    {
+      "name": "data-analyzer",
+      "description": "Analyze data using Python, generate charts and insights",
+      "url": "https://raw.githubusercontent.com/agentflow/skills/main/data-analyzer/SKILL.md",
+      "triggers": ["analyze", "chart", "statistics", "data"]
+    },
+    {
+      "name": "code-reviewer",
+      "description": "Review code changes for quality, security, and best practices",
+      "url": "https://raw.githubusercontent.com/agentflow/skills/main/code-reviewer/SKILL.md",
+      "triggers": ["code review", "review", "quality"]
+    },
+    {
+      "name": "api-tester",
+      "description": "Test HTTP APIs, validate responses, and generate test reports",
+      "url": "https://raw.githubusercontent.com/agentflow/skills/main/api-tester/SKILL.md",
+      "triggers": ["api test", "endpoint", "http"]
+    },
+    {
+      "name": "document-writer",
+      "description": "Write structured documentation with examples and diagrams",
+      "url": "https://raw.githubusercontent.com/agentflow/skills/main/document-writer/SKILL.md",
+      "triggers": ["document", "write doc", "readme"]
+    },
+    {
+      "name": "translator",
+      "description": "Translate content between languages while preserving formatting",
+      "url": "https://raw.githubusercontent.com/agentflow/skills/main/translator/SKILL.md",
+      "triggers": ["translate", "language", "i18n"]
+    },
+    {
+      "name": "deployment-helper",
+      "description": "Help with Docker, Kubernetes, and cloud deployment tasks",
+      "url": "https://raw.githubusercontent.com/agentflow/skills/main/deployment-helper/SKILL.md",
+      "triggers": ["deploy", "docker", "kubernetes", "cloud"]
+    }
+  ]
+}

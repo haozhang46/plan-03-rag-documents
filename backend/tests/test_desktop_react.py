@@ -61,3 +61,21 @@ def test_should_continue_respects_max_iterations(monkeypatch):
 def test_build_react_graph_compiles():
     graph = build_react_graph()
     assert graph is not None
+
+
+def test_message_chunk_text_string():
+    from app.desktop.app import _message_chunk_text
+
+    class Chunk:
+        content = "hello"
+
+    assert _message_chunk_text(Chunk()) == "hello"
+
+
+def test_message_chunk_text_blocks():
+    from app.desktop.app import _message_chunk_text
+
+    class Chunk:
+        content = [{"type": "text", "text": "hi"}]
+
+    assert _message_chunk_text(Chunk()) == "hi"

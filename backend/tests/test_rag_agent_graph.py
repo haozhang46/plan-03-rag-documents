@@ -168,7 +168,9 @@ async def test_supervisor_rag_path_returns_to_planner_then_chat(
     assert subgraph_calls["n"] == 1
     assert planner_calls["n"] == 2
     assert result.get("citations") == ["c1"]
-    assert result.get("rag_completed") is True
+    # rag_completed is reset by chat_node at end of turn so next turn
+    # gets fresh intent classification; citations prove RAG did run.
+    assert result.get("rag_completed") is False
     assert any(
         isinstance(m, SystemMessage) and "doc text" in m.content
         for m in result["messages"]

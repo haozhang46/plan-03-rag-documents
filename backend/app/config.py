@@ -34,6 +34,15 @@ class Settings(BaseSettings):
     summary_token_threshold: int = 4000
     tenant_mode: bool = False
     jwt_secret: str | None = None
+
+    @property
+    def effective_jwt_secret(self) -> str:
+        """Return jwt_secret or a dev fallback for local/tenant-disabled mode."""
+        if self.jwt_secret:
+            return self.jwt_secret
+        if self.local_mode or not self.tenant_mode:
+            return "dev-fallback-jwt-secret-do-not-use-in-production"
+        return ""  # caller will see falsy and raise
     jwt_expires_minutes: int = 60 * 24 * 7
     rate_limit_rpm: int = 60
     rag_backend: Literal["ragflow"] = "ragflow"
@@ -53,6 +62,7 @@ class Settings(BaseSettings):
     desktop_executor_url: str = "http://127.0.0.1:17351"
     workspace_root: str = "."
     react_max_iterations: int = 25
+    react_max_tool_loops: int = 3
     sidecar_port: int = 8765
 
 @lru_cache

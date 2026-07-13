@@ -8,7 +8,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.agent.graph import build_graph
 from app.flows.registry import GraphRegistry
-from app.api.routes import admin_ragflow, auth, chat, flows, health, rag, sessions, skills
+from app.api.routes import admin_ragflow, auth, chat, flows, health, rag, sessions, skills, threads
 from app.audit.store import MemoryAuditStore, PostgresAuditStore
 from app.auth.users_store import MemoryUsersStore, PostgresUsersStore
 from app.config import get_settings
@@ -96,3 +96,4 @@ app.include_router(rag.router)
 app.include_router(admin_ragflow.router)
 app.include_router(sessions.router)
 app.include_router(skills.router)
+app.include_router(threads.router)

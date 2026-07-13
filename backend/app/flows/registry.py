@@ -57,7 +57,7 @@ FLOW_SPECS: tuple[FlowSpec, ...] = (
     FlowSpec(
         flow_id="general-react",
         title="General ReAct",
-        description="ReAct loop with desktop git/shell tools via local executor.",
+        description="ReAct loop with desktop git/shell tools (auto-detected).",
         builder=general_react.build,
     ),
 )

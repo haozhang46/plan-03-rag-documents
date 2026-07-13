@@ -60,25 +60,11 @@
     <!-- chat area -->
     <main class="flex-1 flex flex-col min-w-0">
       <div class="flex-1 overflow-y-auto p-6">
-        <ChatMessage v-for="(msg, i) in messages" :key="i" :msg="msg" />
+        <ChatMessage v-for="(msg, i) in messages" :key="i" :msg="msg" :streaming="loading && i === messages.length - 1" @pick="onPick" />
         <div v-if="loading" class="text-gray-400 text-sm">Thinking...</div>
         <!-- Trace link -->
         <div v-if="traceUrl" class="px-6 py-1 text-xs text-blue-500">
           <a :href="traceUrl" target="_blank" rel="noopener">Open trace in Langfuse →</a>
-        </div>
-
-        <!-- Tool runs -->
-        <div v-if="toolRuns.length" class="px-6 py-2 space-y-1">
-          <div
-            v-for="run in toolRuns"
-            :key="run.callId"
-            class="text-xs text-gray-500 flex items-center gap-2"
-          >
-            <span :class="run.status === 'running' ? 'text-yellow-500' : 'text-green-500'">●</span>
-            <span class="font-medium">{{ run.name }}</span>
-            <span v-if="run.status === 'running'">running...</span>
-            <span v-else-if="run.output" class="truncate max-w-xs">{{ run.output.slice(0, 200) }}</span>
-          </div>
         </div>
 
         <!-- Token usage -->
@@ -87,9 +73,10 @@
         </div>
       </div>
       <div
-        v-if="flowId || selectedSkillNames.length || selectedDatasetIds.length"
-        class="px-4 py-1.5 text-xs text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-950 border-t border-green-200 dark:border-green-800"
+        v-if="activeThreadId || flowId || selectedSkillNames.length || selectedDatasetIds.length"
+        class="px-4 py-1.5 text-xs text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-950 border-t border-green-200 dark:border-green-800 flex items-center gap-2"
       >
+        <span v-if="activeThreadId" class="font-mono" title="Click to copy thread ID" style="cursor:pointer" @click="copyThreadId">{{ threadIdShort }}</span>
         <span v-if="flowId">flow: {{ flowId }}</span>
         <span v-if="selectedDatasetIds.length"> · RAG {{ selectedDatasetIds.length }} 库</span>
         <span v-if="selectedSkillNames.length"> · skills {{ selectedSkillNames.length }}</span>
@@ -102,7 +89,7 @@
 <script setup lang="ts">
 const { threads, activeThreadId, create, updateTitle, remove, toggleStar, load } =
   useThreads();
-const { messages, loading, addUserMessage, addAssistantChunk } = useMessages(activeThreadId);
+const { messages, loading, addUserMessage, addAssistantChunk, addThinkingChunk, applyToolStart, applyToolEnd, loadFromApi } = useMessages(activeThreadId);
 const { streamChat } = useChat();
 const {
   flows,
@@ -130,8 +117,19 @@ const {
 } = useRagDatasets(activeThreadId);
 
 const traceUrl = ref<string>("");
-const toolRuns = ref<Array<{ callId: string; name: string; status: string; output?: string }>>([]);
 const tokenUsage = ref<{ input: number; output: number; model: string } | null>(null);
+
+const threadIdShort = computed(() => {
+  if (!activeThreadId.value) return "";
+  return activeThreadId.value.length > 16
+    ? `# ${activeThreadId.value.slice(0, 8)}…${activeThreadId.value.slice(-4)}`
+    : `# ${activeThreadId.value}`;
+});
+
+function copyThreadId() {
+  if (!activeThreadId.value) return;
+  navigator.clipboard.writeText(activeThreadId.value);
+}
 
 onMounted(async () => {
   await load();
@@ -144,22 +142,24 @@ async function newChat() {
 
 function selectThread(id: string) {
   activeThreadId.value = id;
+  loadFromApi(flowId.value);
 }
 
 async function deleteThread(id: string) {
   await remove(id);
 }
 
-async function onSend(text: string) {
+async function onSend({ text }: { text: string }) {
   if (!activeThreadId.value) await newChat();
   const threadId = activeThreadId.value!;
   addUserMessage(text);
   loading.value = true;
   traceUrl.value = "";
-  toolRuns.value = [];
   tokenUsage.value = null;
 
   try {
+    let toolCalled = false;
+    let postToolBuf = "";
     const gen = streamChat(threadId, text, {
       flowId: flowId.value,
       skillNames: selectedSkillNames.value.length
@@ -172,26 +172,31 @@ async function onSend(text: string) {
     for await (const event of gen) {
       switch (event.type) {
         case "message":
-          addAssistantChunk(event.content, event.citations);
+          if (toolCalled) {
+            postToolBuf += event.content;
+          } else {
+            addThinkingChunk(event.content);
+          }
           break;
         case "trace":
           traceUrl.value = event.event.langfuse_url;
           break;
         case "tool_start":
-          toolRuns.value.push({
-            callId: event.event.call_id,
+          toolCalled = true;
+          applyToolStart({
+            call_id: event.event.call_id,
             name: event.event.name,
-            status: "running",
           });
           break;
         case "tool_end": {
-          const run = toolRuns.value.find(r => r.callId === event.event.call_id);
-          if (run) {
-            run.status = "done";
-            run.output = typeof event.event.output === "string"
+          applyToolEnd({
+            call_id: event.event.call_id,
+            name: event.event.name,
+            output: typeof event.event.output === "string"
               ? event.event.output
-              : JSON.stringify(event.event.output);
-          }
+              : JSON.stringify(event.event.output),
+            ok: true,
+          });
           break;
         }
         case "usage":
@@ -202,6 +207,16 @@ async function onSend(text: string) {
           };
           break;
         case "done":
+          if (postToolBuf) {
+            addAssistantChunk(postToolBuf);
+          }
+          // Remove empty assistant message if still no content
+          const doneLastMsg = messages.value[messages.value.length - 1];
+          if (doneLastMsg?.role === "assistant" && !doneLastMsg.content && !doneLastMsg.thinking) {
+            messages.value.pop();
+          } else if (doneLastMsg?.role === "assistant" && doneLastMsg.thinking && !doneLastMsg.content) {
+            addAssistantChunk(doneLastMsg.thinking);
+          }
           break;
       }
     }
@@ -214,5 +229,9 @@ async function onSend(text: string) {
   } finally {
     loading.value = false;
   }
+}
+
+function onPick(value: string) {
+  onSend({ text: value, attachments: [] });
 }
 </script>

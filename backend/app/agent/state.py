@@ -43,5 +43,8 @@ class AgentState(TypedDict):
     use_web_search: NotRequired[bool]
     web_search_reason: NotRequired[str]
     web_sources: NotRequired[list[str]]
+    web_raw_content: NotRequired[str]
+    web_summary: NotRequired[str]
     react_iteration: NotRequired[int]
+    chat_loop_count: NotRequired[int]
     workspace_root: NotRequired[str]

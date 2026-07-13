@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: agent
       POSTGRES_DB: agentflow
     ports:
-      - "5432:5432"
+      - "5436:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./backend/migrations/001_documents.sql:/docker-entrypoint-initdb.d/001_documents.sql
@@ -45,17 +45,19 @@ services:
 
   # Optional: self-hosted Langfuse for observability
   # Uncomment and set LANGFUSE_HOST=http://langfuse:3000 in .env
-  # langfuse:
-  #   image: langfuse/langfuse:latest
-  #   platform: linux/arm64
-  #   ports:
-  #     - "3000:3000"
-  #   environment:
-  #     DATABASE_URL: postgresql://agent:agent@db:5432/agentflow
-  #     NEXTAUTH_SECRET: change-me
-  #   depends_on:
-  #     db:
-  #       condition: service_healthy
+  langfuse:
+    image: langfuse/langfuse:2
+    platform: linux/arm64
+    ports:
+      - "3001:3000"
+    environment:
+      DATABASE_URL: postgresql://agent:agent@db:5432/agentflow
+      NEXTAUTH_SECRET: change-me-in-production
+      NEXTAUTH_URL: http://localhost:3001
+      SALT: langfuse-salt-for-dev-only
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   pgdata:

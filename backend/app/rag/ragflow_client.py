@@ -118,3 +118,45 @@ class RagFlowClient:
                 return body.get("code") == 0
         except httpx.HTTPError:
             return False
+
+    def create_dataset(self, name: str, description: str = "") -> str:
+        """Create a new dataset. Returns the dataset ID."""
+        payload = {"name": name}
+        if description:
+            payload["description"] = description
+        with httpx.Client(timeout=self._timeout) as client:
+            resp = client.post(
+                f"{self._base_url}/api/v1/datasets",
+                headers=self._headers(),
+                json=payload,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        if body.get("code") != 0:
+            raise RuntimeError(body.get("message", "create dataset failed"))
+        return str(body["data"]["id"])
+
+    def upload_text(self, dataset_id: str, title: str, content: str) -> str:
+        """Upload text content as a document to a dataset. Returns the document ID."""
+        import tempfile, os
+        tmp = tempfile.NamedTemporaryFile(mode="w", suffix=".md", delete=False, encoding="utf-8")
+        try:
+            tmp.write(content)
+            tmp.close()
+            with httpx.Client(timeout=self._timeout) as client:
+                with open(tmp.name, "rb") as f:
+                    resp = client.post(
+                        f"{self._base_url}/api/v1/datasets/{dataset_id}/documents",
+                        files={"file": (f"{title}.md", f, "text/markdown")},
+                        headers={"Authorization": self._headers().get("Authorization", "")},
+                    )
+                    resp.raise_for_status()
+                    body = resp.json()
+            if body.get("code") != 0:
+                raise RuntimeError(body.get("message", "upload failed"))
+            docs = body.get("data", [])
+            if docs:
+                return str(docs[0].get("id", ""))
+            return "uploaded"
+        finally:
+            os.unlink(tmp.name)

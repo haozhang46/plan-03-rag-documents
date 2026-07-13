@@ -16,6 +16,25 @@ from app.llm.factory import get_chat_model
 logger = logging.getLogger(__name__)
 
 
+def _message_chunk_text(chunk) -> str:
+    content = getattr(chunk, "content", None)
+    if not content:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+            elif getattr(block, "type", None) == "text":
+                parts.append(str(getattr(block, "text", "")))
+        return "".join(parts)
+    return str(content)
+
+
 class LocalChatRequest(BaseModel):
     flow_id: str = "general-react"
     thread_id: str
@@ -79,10 +98,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 kind = event["event"]
                 if kind == "on_chat_model_stream":
                     chunk = event["data"]["chunk"]
-                    if chunk.content:
+                    text = _message_chunk_text(chunk)
+                    if text:
                         yield {
                             "event": "message",
-                            "data": json.dumps({"content": chunk.content}),
+                            "data": json.dumps({"content": text}),
                         }
                 elif kind == "on_tool_start":
                     yield {

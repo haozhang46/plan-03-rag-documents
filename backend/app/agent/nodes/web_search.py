@@ -3,6 +3,7 @@ from langchain_core.runnables import RunnableConfig
 
 from app.agent.state import AgentState
 from app.config import get_settings
+from app.web.bing_client import BingResult, bing_search
 from app.web.searxng_client import SearXNGClient, WebSearchResult
 
 
@@ -23,6 +24,8 @@ def _build_web_context_message(results: list[WebSearchResult]) -> dict:
             SystemMessage(content=f"<web_results>\n{body}\n</web_results>")
         ],
         "web_sources": [r.url for r in results if r.url],
+        "web_raw_content": body,
+        "rag_completed": True,  # signal planner to route to chat
     }
 
 
@@ -39,11 +42,27 @@ def web_search_node(state: AgentState, config: RunnableConfig) -> dict:
     if last_human is None or not last_human.content.strip():
         return {}
 
-    client = SearXNGClient()
+    query = last_human.content
+
+    # Try SearXNG first (may fail from China VPS)
+    results: list[WebSearchResult] = []
     try:
-        results = client.search(last_human.content)
+        client = SearXNGClient()
+        results = client.search(query)
     except Exception:
-        return {}
+        pass
+
+    # Fallback: direct Bing scraping (works from China)
+    if not results:
+        try:
+            bing_results = bing_search(query)
+            if bing_results:
+                return _build_web_context_message([
+                    WebSearchResult(title=r.title, url=r.url, snippet=r.snippet)
+                    for r in bing_results
+                ])
+        except Exception:
+            return {}
 
     if not results:
         return {}

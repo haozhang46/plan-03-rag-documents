@@ -18,7 +18,7 @@ def get_tenant_id(request: Request) -> str | None:
         return None
 
     token = auth[7:].strip()
-    secret = get_settings().jwt_secret
+    secret = get_settings().effective_jwt_secret
     if not secret or not token:
         return None
 
@@ -33,7 +33,7 @@ def get_user_id_from_request(request: Request) -> str | None:
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         return None
-    secret = get_settings().jwt_secret
+    secret = get_settings().effective_jwt_secret
     if not secret:
         return None
     payload = decode_jwt_payload(auth[7:].strip(), secret)

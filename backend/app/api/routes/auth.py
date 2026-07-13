@@ -51,7 +51,7 @@ def _users_store(request: Request) -> MemoryUsersStore:
 
 def _require_jwt_secret() -> Settings:
     settings = get_settings()
-    if not settings.jwt_secret:
+    if not settings.effective_jwt_secret:
         raise HTTPException(status_code=503, detail="JWT_SECRET not configured")
     return settings
 
@@ -64,7 +64,7 @@ def _login_response(user: UserRecord, settings: Settings) -> LoginResponse:
             "tenant_id": user.tenant_id,
             "email": user.email,
         },
-        secret=settings.jwt_secret,
+        secret=settings.effective_jwt_secret,
         expires_in_seconds=expires_in,
     )
     return LoginResponse(

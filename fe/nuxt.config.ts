@@ -18,7 +18,7 @@ export default defineNuxtConfig({
     server: {
       proxy: {
         "/v1": {
-          target: "http://1.14.158.173:8000",
+          target: "http://127.0.0.1:8000",
           changeOrigin: true,
         },
       },

@@ -135,6 +135,22 @@ async def _stream_tokens(graph, state_input, config):
             if isinstance(output, dict):
                 citations = output.get("citations")
 
+        elif kind == "on_chain_start" and event.get("name") == "web_summarize":
+            yield {
+                "event": "summarize_start",
+                "data": {"type": "web_search"},
+            }
+
+        elif kind == "on_chain_end" and event.get("name") == "web_summarize":
+            output = event["data"].get("output", {})
+            summary = ""
+            if isinstance(output, dict):
+                summary = output.get("web_summary", "")
+            yield {
+                "event": "summarize_end",
+                "data": {"type": "web_search", "summary": summary},
+            }
+
     if citations:
         yield {"event": "message", "data": {"citations": citations}}
     if total_input_tokens or total_output_tokens:
