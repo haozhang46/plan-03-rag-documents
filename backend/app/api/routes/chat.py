@@ -76,6 +76,13 @@ def _resolve_graph(request: Request, flow_id: str):
         )
 
 
+# Node names that represent graph-level execution steps (not sub-graph internals)
+# For built-in flows these are the known names; Langflow-imported flows
+# may use user-derived names — we emit node_start/node_end for all
+# graph-level events that aren't LangGraph internals.
+_NODE_SKIP_NAMES: frozenset[str] = frozenset({"LangGraph"})
+
+
 async def _stream_tokens(graph, state_input, config):
     """Yield structured SSE events from LangGraph astream_events v2."""
     citations: list[str] | None = None
@@ -85,6 +92,15 @@ async def _stream_tokens(graph, state_input, config):
 
     async for event in graph.astream_events(state_input, config, version="v2"):
         kind = event["event"]
+        event_name = event.get("name", "")
+
+        # Emit node_start/node_end for any graph-level node execution
+        # (except LangGraph internal events already handled separately)
+        if kind == "on_chain_start" and event_name not in _NODE_SKIP_NAMES:
+            yield {"event": "node_start", "data": {"node": event_name}}
+
+        elif kind == "on_chain_end" and event_name not in _NODE_SKIP_NAMES:
+            yield {"event": "node_end", "data": {"node": event_name}}
 
         if kind == "on_chat_model_stream":
             chunk = event["data"]["chunk"]
