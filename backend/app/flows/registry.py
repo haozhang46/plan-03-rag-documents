@@ -8,6 +8,7 @@ from app.flows.builders import (
     rag_flow,
     supervisor,
 )
+from app.flows.langflow_registry import DynamicFlowRegistry
 from app.flows.specs import FlowSpec
 
 FLOW_SPECS: tuple[FlowSpec, ...] = (
@@ -64,31 +65,43 @@ FLOW_SPECS: tuple[FlowSpec, ...] = (
 
 
 class GraphRegistry:
-    def __init__(self, graphs: dict, specs: dict[str, FlowSpec]):
+    def __init__(self, graphs: dict, specs: dict[str, FlowSpec], dynamic_registry: DynamicFlowRegistry | None = None):
         self.graphs = graphs
         self.specs = specs
+        self.dynamic_registry = dynamic_registry
 
     @classmethod
-    def load_all(cls, checkpointer=None) -> "GraphRegistry":
+    def load_all(cls, checkpointer=None, dynamic_registry=None) -> "GraphRegistry":
         graphs = {}
         specs: dict[str, FlowSpec] = {}
         for spec in FLOW_SPECS:
             graphs[spec.flow_id] = spec.builder(checkpointer)
             specs[spec.flow_id] = spec
-        return cls(graphs=graphs, specs=specs)
+        return cls(graphs=graphs, specs=specs, dynamic_registry=dynamic_registry)
 
     def get(self, flow_id: str):
-        if flow_id not in self.graphs:
-            raise KeyError(flow_id)
-        return self.graphs[flow_id]
+        if flow_id in self.graphs:
+            return self.graphs[flow_id]
+        if self.dynamic_registry and flow_id in self.dynamic_registry:
+            spec = self.dynamic_registry.get_spec(flow_id)
+            if spec:
+                # Compile on demand and cache
+                graph = spec.builder(None)
+                self.graphs[flow_id] = graph
+                return graph
+        raise KeyError(flow_id)
 
     def get_spec(self, flow_id: str) -> FlowSpec:
-        if flow_id not in self.specs:
-            raise KeyError(flow_id)
-        return self.specs[flow_id]
+        if flow_id in self.specs:
+            return self.specs[flow_id]
+        if self.dynamic_registry:
+            spec = self.dynamic_registry.get_spec(flow_id)
+            if spec:
+                return spec
+        raise KeyError(flow_id)
 
     def list_flows(self) -> list[dict]:
-        return [
+        result = [
             {
                 "flow_id": spec.flow_id,
                 "title": spec.title,
@@ -97,3 +110,6 @@ class GraphRegistry:
             }
             for spec in FLOW_SPECS
         ]
+        if self.dynamic_registry:
+            result.extend(self.dynamic_registry.list_flows())
+        return result
