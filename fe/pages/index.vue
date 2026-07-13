@@ -80,9 +80,29 @@
         <span v-if="flowId">flow: {{ flowId }}</span>
         <span v-if="selectedDatasetIds.length"> · RAG {{ selectedDatasetIds.length }} 库</span>
         <span v-if="selectedSkillNames.length"> · skills {{ selectedSkillNames.length }}</span>
+        <span class="flex-1" />
+        <button
+          class="text-xs px-2 py-0.5 rounded border transition-colors"
+          :class="showCanvas ? 'border-blue-400 bg-blue-50 text-blue-600' : 'border-gray-300 text-gray-500 hover:border-gray-400'"
+          @click="showCanvas = !showCanvas"
+        >
+          {{ showCanvas ? 'Hide Canvas' : 'Show Canvas' }}
+        </button>
       </div>
       <ChatInput :loading="loading" @send="onSend" />
     </main>
+
+    <!-- Runtime Canvas panel -->
+    <aside
+      v-if="showCanvas"
+      class="w-80 border-l border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 flex flex-col flex-shrink-0 overflow-hidden"
+    >
+      <RuntimeCanvas
+        :flow-nodes="flowNodes"
+        :flow-edges="flowEdges"
+        @close="showCanvas = false"
+      />
+    </aside>
   </div>
 </template>
 
@@ -119,6 +139,9 @@ const {
 const traceUrl = ref<string>("");
 const tokenUsage = ref<{ input: number; output: number; model: string } | null>(null);
 
+const { flowNodes, flowEdges, onNodeStart, onNodeEnd, reset: resetCanvas } = useRuntimeCanvas();
+const showCanvas = ref(false);
+
 const threadIdShort = computed(() => {
   if (!activeThreadId.value) return "";
   return activeThreadId.value.length > 16
@@ -138,6 +161,8 @@ onMounted(async () => {
 
 async function newChat() {
   await create();
+  resetCanvas();
+  showCanvas.value = false;
 }
 
 function selectThread(id: string) {
@@ -156,6 +181,7 @@ async function onSend({ text }: { text: string }) {
   loading.value = true;
   traceUrl.value = "";
   tokenUsage.value = null;
+  resetCanvas();
 
   try {
     let toolCalled = false;
@@ -187,6 +213,7 @@ async function onSend({ text }: { text: string }) {
             call_id: event.event.call_id,
             name: event.event.name,
           });
+          onNodeStart(event.event.name);
           break;
         case "tool_end": {
           applyToolEnd({
@@ -197,6 +224,7 @@ async function onSend({ text }: { text: string }) {
               : JSON.stringify(event.event.output),
             ok: true,
           });
+          onNodeEnd(event.event.name, 'success');
           break;
         }
         case "usage":
