@@ -459,15 +459,9 @@ class LangflowCompiler:
         # Build a set of runtime node names for lookups
         runtime_name_set = {n.name for n in runtime_nodes}
 
-        # Determine the first runtime node (START target)
-        first_input_name: str | None = None
-        if input_nodes:
-            # First input node name — it feeds into the first runtime node
-            # via edges from input nodes
-            first_input_name = input_nodes[0].name
-        first_runtime: str | None = (
-            runtime_nodes[0].name if runtime_nodes else None
-        )
+        # Build a set of special node names for edge resolution
+        input_name_set: set[str] = {n.name for n in input_nodes}
+        output_name_set: set[str] = {n.name for n in output_nodes}
 
         # Collect all runtime source/target names from edges
         runtime_sources: set[str] = set()
@@ -487,56 +481,43 @@ class LangflowCompiler:
 
         # Connect START
         if runtime_nodes:
-            # Find the first runtime node without incoming edges from other runtime nodes
             start_targets = runtime_name_set - nodes_with_incoming
             if start_targets:
-                # There might be multiple; connect START to the first in order
                 for node in runtime_nodes:
                     if node.name in start_targets:
                         graph.add_edge(START, node.name)
                         break
             else:
-                # All nodes have incoming edges – connect START to the first
                 graph.add_edge(START, runtime_nodes[0].name)
 
-        # Add explicit edges
+        # Add explicit edges (resolving input→START and output→END)
         for e in explicit_edges:
             src = e.source
             tgt = e.target
 
-            # Skip edges that involve skipped/special nodes
-            if src not in runtime_name_set and src not in {
-                n.name for n in input_nodes + output_nodes
-            }:
-                continue
-            if tgt not in runtime_name_set and tgt not in {
-                n.name for n in input_nodes + output_nodes
-            }:
+            # Resolve special node names to START/END
+            if src in input_name_set:
+                src = START
+            if tgt in output_name_set:
+                tgt = END
+
+            # Skip edges not involving any runtime/START/END node
+            if (src not in runtime_name_set and src != START) or \
+               (tgt not in runtime_name_set and tgt != END):
                 continue
 
-            # Map input/output endpoints
             if e.condition_map:
-                # Conditional edge
-                cond_func = _make_route_func(src, e.condition_map)
+                cond_func = _make_route_func(
+                    src if isinstance(src, str) else "start",
+                    e.condition_map,
+                )
                 graph.add_conditional_edges(
-                    src,
+                    src if isinstance(src, str) else START,
                     cond_func,
                     e.condition_map,
                 )
             else:
-                # Unconditional edge
-                # If target is an output node, route to END
-                if tgt in {n.name for n in output_nodes}:
-                    graph.add_edge(src, END)
-                else:
-                    graph.add_edge(src, tgt)
-
-        # Handle output nodes: anything that feeds into an output node goes to END
-        for out_node in output_nodes:
-            # Find edges where output node is the target
-            for e in explicit_edges:
-                if e.target == out_node.name and not e.condition_map:
-                    graph.add_edge(e.source, END)
+                graph.add_edge(src, tgt)
 
         # Default loop: chat → first node (or 'prepare' if it exists) when no
         # explicit edge from chat is declared.  Capped at 10 iterations.
