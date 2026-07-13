@@ -29,6 +29,8 @@ from app.agent.nodes.summarize import summarize_node
 from app.agent.nodes.web_search import web_search_node
 from app.agent.nodes.web_summarize import web_summarize_node
 from app.agent.state import AgentState
+from langchain_core.messages import SystemMessage
+
 from app.flows.langflow_schema import (
     FlowEdge,
     FlowNode,
@@ -40,6 +42,9 @@ from app.flows.langflow_schema import (
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
+
+# Sentinel for skipped nodes (replaces fragile "__skipped__" string)
+_SKIPPED: object = object()
 
 NODE_TYPE_MAP: dict[str, str] = {
     "ChatOpenAI":     "chat",
@@ -201,6 +206,27 @@ def _collect_prompt_templates(
     return prompt_map
 
 
+def _make_chat_with_prompt(prompt_text: str):
+    """Create a chat node wrapper that injects a system prompt.
+
+    The wrapper prepends a ``SystemMessage`` to ``state["messages"]`` before
+    delegating to the real ``chat_node``.
+    """
+
+    async def chat_with_prompt(state: AgentState, **kwargs: Any) -> dict:
+        state.setdefault("messages", [])
+        # Only inject if not already present (loop protection)
+        has_prompt = any(
+            isinstance(m, SystemMessage) and prompt_text in (m.content or "")
+            for m in state["messages"]
+        )
+        if not has_prompt:
+            state["messages"].insert(0, SystemMessage(content=prompt_text))
+        return await chat_node(state, **kwargs)
+
+    return chat_with_prompt
+
+
 # ===================================================================
 # Compiler
 # ===================================================================
@@ -269,7 +295,7 @@ class LangflowCompiler:
         # ----- map LangflowNode → FlowNode, track skips ---------------
         flow_nodes: list[FlowNode] = []
         skip_ids: set[str] = set()
-        id_to_name: dict[str, str] = {}         # Langflow node_id → FlowNode name
+        id_to_name: dict[str, str | object] = {}  # Langflow node_id → FlowNode name (or _SKIPPED)
         used_names: set[str] = set()
 
         for lfn in lf_nodes:
@@ -280,7 +306,7 @@ class LangflowCompiler:
             impl_ref = NODE_TYPE_MAP[type_name]
             if impl_ref == "__skip__":
                 skip_ids.add(lfn.node_id)
-                id_to_name[lfn.node_id] = "__skipped__"
+                id_to_name[lfn.node_id] = _SKIPPED
                 continue
 
             # Derive a unique name
@@ -323,7 +349,7 @@ class LangflowCompiler:
             name = id_to_name.get(nid)
             if name is None:
                 return None
-            if name != "__skipped__":
+            if name is not _SKIPPED:
                 return name
             for tgt in orig_adj.get(nid, []):
                 resolved = _resolve_target(tgt, visited)
@@ -341,7 +367,7 @@ class LangflowCompiler:
             name = id_to_name.get(nid)
             if name is None:
                 return None
-            if name != "__skipped__":
+            if name is not _SKIPPED:
                 return name
             for src in orig_rev_adj.get(nid, []):
                 resolved = _resolve_source(src, visited)
@@ -361,7 +387,7 @@ class LangflowCompiler:
                 continue
 
             # Normal case: neither endpoint is skipped
-            if src_name != "__skipped__" and tgt_name != "__skipped__":
+            if src_name is not _SKIPPED and tgt_name is not _SKIPPED:
                 key = (src_name, tgt_name)
                 if key not in seen_new_edges:
                     seen_new_edges.add(key)
@@ -434,7 +460,7 @@ class LangflowCompiler:
         # ----- build the graph ----------------------------------------
         graph = StateGraph(AgentState)
 
-        # Add runtime nodes
+        # Add runtime nodes — wrapping chat nodes that have a system prompt
         for node in runtime_nodes:
             impl = NODE_IMPL.get(node.impl_ref)
             if impl is None:
@@ -442,15 +468,14 @@ class LangflowCompiler:
                     f"No implementation registered for impl_ref '{node.impl_ref}' "
                     f"(Langflow type: {node.langflow_type})"
                 )
-            graph.add_node(node.name, impl)
 
-        # Inject system prompts on chat nodes
-        for node in runtime_nodes:
+            # Wrap chat nodes that have a system prompt from a Prompt node
             if node.impl_ref == "chat":
                 prompt = prompt_templates.get(node.name)
                 if prompt:
-                    if "system_prompt" not in node.config:
-                        node.config["system_prompt"] = prompt
+                    impl = _make_chat_with_prompt(prompt)
+
+            graph.add_node(node.name, impl)
 
         # ----- edges --------------------------------------------------
         # Collect all explicit FlowEdges

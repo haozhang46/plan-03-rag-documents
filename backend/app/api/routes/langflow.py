@@ -1,19 +1,21 @@
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from langgraph.checkpoint.memory import MemorySaver
+from pydantic import BaseModel, Field
 
+from app.auth.tenant import TenantDep
 from app.config import get_settings
 
 router = APIRouter(prefix="/v1")
 
 
 class LangflowImportRequest(BaseModel):
-    flow_json: dict
+    flow_json: dict = Field(..., description="Langflow export JSON")
     name: str | None = None
     description: str | None = None
 
 
 @router.post("/flows/import")
-async def import_langflow_flow(req: LangflowImportRequest, request: Request):
+async def import_langflow_flow(req: LangflowImportRequest, request: Request, tenant_id: TenantDep):
     from app.flows.langflow_compiler import LangflowCompiler
     from app.flows.langflow_registry import LangflowFlowRecord
 
@@ -32,6 +34,11 @@ async def import_langflow_flow(req: LangflowImportRequest, request: Request):
             status_code=400,
             detail="flow_json.data.nodes is missing or empty",
         )
+    if len(nodes) > 100:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many nodes: {len(nodes)} (max 100)",
+        )
 
     try:
         plan = compiler.parse(req.flow_json)
@@ -48,7 +55,7 @@ async def import_langflow_flow(req: LangflowImportRequest, request: Request):
         plan.description = req.description
 
     try:
-        graph = compiler.compile(plan)
+        graph = compiler.compile(plan, checkpointer=MemorySaver())
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Compilation failed: {exc}")
 
@@ -77,7 +84,7 @@ async def import_langflow_flow(req: LangflowImportRequest, request: Request):
 
 
 @router.get("/flows/{flow_id}/source")
-async def get_flow_source(flow_id: str, request: Request):
+async def get_flow_source(flow_id: str, request: Request, tenant_id: TenantDep):
     dynamic_registry = getattr(request.app.state, "dynamic_registry", None)
     if dynamic_registry is None:
         raise HTTPException(
@@ -92,7 +99,7 @@ async def get_flow_source(flow_id: str, request: Request):
 
 
 @router.delete("/flows/{flow_id}")
-async def delete_flow(flow_id: str, request: Request):
+async def delete_flow(flow_id: str, request: Request, tenant_id: TenantDep):
     dynamic_registry = getattr(request.app.state, "dynamic_registry", None)
     if dynamic_registry is None:
         raise HTTPException(
@@ -107,7 +114,7 @@ async def delete_flow(flow_id: str, request: Request):
 
 
 @router.get("/flows/designer/config")
-async def designer_config():
+async def designer_config(tenant_id: TenantDep):
     settings = get_settings()
     base_url = getattr(settings, "langflow_base_url", None)
     if not base_url:
