@@ -29,8 +29,8 @@
   },
   "dependencies": {
     "@agent-flow/shared-ui": "workspace:*",
-    "@vue-flow/background": "^1.3.0",
-    "@vue-flow/core": "^1.42.0",
+    "@vue-flow/background": "^1.3.2",
+    "@vue-flow/core": "^1.42.1",
     "marked": "^18.0.4"
   }
 }
