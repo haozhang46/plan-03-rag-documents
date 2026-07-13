@@ -8,7 +8,8 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app.agent.graph import build_graph
 from app.flows.registry import GraphRegistry
-from app.api.routes import admin_ragflow, auth, chat, flows, health, rag, sessions, skills, threads
+from app.api.routes import admin_ragflow, auth, chat, flows, health, langflow as langflow_routes, rag, sessions, skills, threads
+from app.flows.langflow_registry import DynamicFlowRegistry
 from app.audit.store import MemoryAuditStore, PostgresAuditStore
 from app.auth.users_store import MemoryUsersStore, PostgresUsersStore
 from app.config import get_settings
@@ -26,7 +27,9 @@ async def lifespan(app: FastAPI):
     mode = settings.checkpointer.lower()
 
     if mode == "memory":
-        registry = GraphRegistry.load_all(checkpointer=MemorySaver())
+        dynamic_registry = DynamicFlowRegistry()
+        app.state.dynamic_registry = dynamic_registry
+        registry = GraphRegistry.load_all(checkpointer=MemorySaver(), dynamic_registry=dynamic_registry)
         app.state.graph_registry = registry
         app.state.graph = registry.get("default")
         app.state.session_store = MemorySessionStore()
@@ -43,7 +46,9 @@ async def lifespan(app: FastAPI):
                 settings.database_url
             ) as checkpointer:
                 await checkpointer.setup()
-                registry = GraphRegistry.load_all(checkpointer=checkpointer)
+                dynamic_registry = DynamicFlowRegistry()
+                app.state.dynamic_registry = dynamic_registry
+                registry = GraphRegistry.load_all(checkpointer=checkpointer, dynamic_registry=dynamic_registry)
                 app.state.graph_registry = registry
                 app.state.graph = registry.get("default")
                 await create_tables()
@@ -63,7 +68,9 @@ async def lifespan(app: FastAPI):
                 exc,
             )
 
-    registry = GraphRegistry.load_all(checkpointer=MemorySaver())
+    dynamic_registry = DynamicFlowRegistry()
+    app.state.dynamic_registry = dynamic_registry
+    registry = GraphRegistry.load_all(checkpointer=MemorySaver(), dynamic_registry=dynamic_registry)
     app.state.graph_registry = registry
     app.state.graph = registry.get("default")
     app.state.session_store = MemorySessionStore()
@@ -92,6 +99,7 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(chat.router)
 app.include_router(flows.router)
+app.include_router(langflow_routes.router)
 app.include_router(rag.router)
 app.include_router(admin_ragflow.router)
 app.include_router(sessions.router)

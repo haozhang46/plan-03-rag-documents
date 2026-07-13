@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     rate_limit_rpm: int = 60
     rag_backend: Literal["ragflow"] = "ragflow"
     ragflow_base_url: str = "http://localhost"
+    langflow_base_url: str = ""
     ragflow_api_key: str | None = None
     ragflow_top_k: int = 5
     # Comma-separated RAGFlow dataset (knowledge base) IDs used when the client omits dataset_ids
