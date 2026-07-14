@@ -1,7 +1,7 @@
 import socket
 from typing import Literal
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
@@ -88,9 +88,11 @@ def _should_continue(
         return END
     last = messages[-1]
     if isinstance(last, AIMessage) and last.tool_calls:
-        # B: detect consecutive same-tool loop
+        # Stop re-searching; force a user-facing answer instead of silent END.
         if _detect_tool_loop(state):
-            return END
+            if state.get("react_finalize_attempted"):
+                return "fallback"
+            return "finalize"
         return "tools"
     # Empty AI with no tool_calls: nudge once, then hard fallback
     if isinstance(last, AIMessage) and _empty_ai_content(last):
@@ -101,14 +103,42 @@ def _should_continue(
 
 
 def _finalize_nudge(state: AgentState) -> dict:
+    messages: list = []
+    last = state["messages"][-1] if state.get("messages") else None
+    # Pending tool_calls without ToolMessage break the next LLM turn.
+    if isinstance(last, AIMessage) and last.tool_calls:
+        for tc in last.tool_calls:
+            call_id = tc.get("id", "") if isinstance(tc, dict) else getattr(tc, "id", "")
+            messages.append(
+                ToolMessage(
+                    content=(
+                        "Tool call skipped: repeated same-tool loop detected. "
+                        "Synthesize an answer from existing tool results."
+                    ),
+                    tool_call_id=call_id,
+                )
+            )
+    messages.append(HumanMessage(content=_FINALIZE_NUDGE))
     return {
-        "messages": [HumanMessage(content=_FINALIZE_NUDGE)],
+        "messages": messages,
         "react_finalize_attempted": True,
     }
 
 
 def _fallback_reply(state: AgentState) -> dict:
-    return {"messages": [AIMessage(content=_FALLBACK_REPLY)]}
+    messages: list = []
+    last = state["messages"][-1] if state.get("messages") else None
+    if isinstance(last, AIMessage) and last.tool_calls:
+        for tc in last.tool_calls:
+            call_id = tc.get("id", "") if isinstance(tc, dict) else getattr(tc, "id", "")
+            messages.append(
+                ToolMessage(
+                    content="Tool call skipped: agent stopped after repeated tool loop.",
+                    tool_call_id=call_id,
+                )
+            )
+    messages.append(AIMessage(content=_FALLBACK_REPLY))
+    return {"messages": messages}
 
 
 def _increment_iteration(state: AgentState) -> dict:
