@@ -46,5 +46,6 @@ class AgentState(TypedDict):
     web_raw_content: NotRequired[str]
     web_summary: NotRequired[str]
     react_iteration: NotRequired[int]
+    react_finalize_attempted: NotRequired[bool]
     chat_loop_count: NotRequired[int]
     workspace_root: NotRequired[str]

@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "elasticsearch": {
+      "command": "npx",
+      "args": ["-y", "@elastic/mcp-server-elasticsearch"],
+      "env": {
+        "ES_URL": "http://127.0.0.1:9201",
+        "ES_USERNAME": "elastic",
+        "ES_PASSWORD": "changeme",
+        "ES_VERSION": "8",
+        "OTEL_LOG_LEVEL": "none"
+      }
+    }
+  }
+}

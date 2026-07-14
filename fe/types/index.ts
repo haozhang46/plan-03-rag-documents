@@ -79,6 +79,7 @@ export interface ToolCallEvent {
 
 export type ChatStreamEvent =
   | { type: "message"; content: string; citations?: string[] }
+  | { type: "thinking"; content: string }
   | { type: "trace"; event: TraceEvent }
   | { type: "usage"; event: UsageEvent }
   | { type: "tool_start"; event: ToolCallEvent }

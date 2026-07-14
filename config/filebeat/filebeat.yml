@@ -1,0 +1,76 @@
+# Human-readable Beat identity (shows up as agent.name / host.name)
+name: agentflow-filebeat
+
+# Filebeat → Elasticsearch for AgentFlow (classic indices; not ES data streams).
+filebeat.inputs:
+  # Host-run uvicorn / app logs
+  - type: filestream
+    id: agentflow-host-backend
+    enabled: true
+    paths:
+      - /host-logs/*.log
+    parsers:
+      - multiline:
+          type: pattern
+          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+          negate: true
+          match: after
+    fields:
+      service: api
+      source: host
+      project: agentflowcontainer
+    fields_under_root: true
+
+  # Docker json logs filtered to this Compose project
+  - type: filestream
+    id: agentflow-docker
+    enabled: true
+    paths:
+      - /var/lib/docker/containers/*/*-json.log
+    parsers:
+      - container:
+          stream: all
+          format: auto
+    processors:
+      - add_docker_metadata:
+          host: unix:///var/run/docker.sock
+      - drop_event.when.not:
+          equals:
+            container.labels.com.docker.compose.project: agentflowcontainer
+
+processors:
+  - add_fields:
+      target: ""
+      fields:
+        project: agentflowcontainer
+  # Replace opaque Docker/UUID metadata with readable labels
+  - drop_fields:
+      fields:
+        - agent.name
+        - agent.id
+        - agent.ephemeral_id
+        - host.name
+      ignore_missing: true
+  - add_fields:
+      target: agent
+      fields:
+        name: agentflow-filebeat
+        id: agentflow-filebeat
+  - add_fields:
+      target: host
+      fields:
+        name: agentflow-dev
+
+# Do not load Filebeat data-stream templates (custom classic index below)
+setup.template.enabled: false
+setup.ilm.enabled: false
+setup.kibana.host: "kibana:5601"
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  # Must NOT use logs-* / metrics-* / traces-* / filebeat-* prefixes (data-stream reserved)
+  index: "af-logs-%{+yyyy.MM.dd}"
+
+logging.level: info
+logging.selectors: [elasticsearch]
+logging.to_stderr: true

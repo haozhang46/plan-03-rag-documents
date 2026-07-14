@@ -1,4 +1,5 @@
 import json
+import logging
 
 from fastapi import APIRouter, HTTPException, Request
 from langchain_core.messages import HumanMessage
@@ -15,6 +16,37 @@ from app.skills.resolve import resolve_skill_names, validate_skill_names
 from app.config import get_settings
 
 router = APIRouter(prefix="/v1")
+logger = logging.getLogger(__name__)
+
+_LOG_MAX = 8000
+
+
+def _trunc(value, max_len: int = _LOG_MAX) -> str:
+    if value is None:
+        return ""
+    s = value if isinstance(value, str) else str(value)
+    if len(s) <= max_len:
+        return s
+    return f"{s[:max_len]}...[truncated {len(s) - max_len} chars]"
+
+
+def _preview_messages(raw) -> list[dict]:
+    """Best-effort serialize LangChain messages / dict inputs for logs."""
+    if raw is None:
+        return []
+    messages = raw
+    if isinstance(raw, dict):
+        messages = raw.get("messages", raw)
+    if not isinstance(messages, (list, tuple)):
+        return [{"role": "raw", "content": _trunc(raw, 2000)}]
+    out: list[dict] = []
+    for m in messages:
+        role = getattr(m, "type", None) or getattr(m, "role", None) or type(m).__name__
+        content = getattr(m, "content", m)
+        if isinstance(content, list):
+            content = json.dumps(content, ensure_ascii=False, default=str)
+        out.append({"role": str(role), "content": _trunc(content, 2000)})
+    return out
 
 
 class ChatRequest(BaseModel):
@@ -83,7 +115,7 @@ def _resolve_graph(request: Request, flow_id: str):
 _NODE_SKIP_NAMES: frozenset[str] = frozenset({"LangGraph"})
 
 
-async def _stream_tokens(graph, state_input, config):
+async def _stream_tokens(graph, state_input, config, *, thread_id: str = ""):
     """Yield structured SSE events from LangGraph astream_events v2."""
     citations: list[str] | None = None
     total_input_tokens = 0
@@ -102,8 +134,22 @@ async def _stream_tokens(graph, state_input, config):
         elif kind == "on_chain_end" and event_name not in _NODE_SKIP_NAMES:
             yield {"event": "node_end", "data": {"node": event_name}}
 
+        if kind == "on_chat_model_start":
+            raw_input = event["data"].get("input")
+            logger.info(
+                "agent.llm.input thread_id=%s model=%s messages=%s",
+                thread_id,
+                event_name,
+                _preview_messages(raw_input),
+            )
+
         if kind == "on_chat_model_stream":
             chunk = event["data"]["chunk"]
+            reasoning = None
+            if hasattr(chunk, "additional_kwargs"):
+                reasoning = chunk.additional_kwargs.get("reasoning_content")
+            if reasoning:
+                yield {"event": "thinking", "data": {"content": reasoning}}
             if chunk.content:
                 yield {"event": "message", "data": {"content": chunk.content}}
 
@@ -119,11 +165,42 @@ async def _stream_tokens(graph, state_input, config):
                 getattr(output, "response_metadata", {}).get("model_name", "")
                 or event.get("metadata", {}).get("ls_model_name", "")
             )
+            content = getattr(output, "content", None)
+            if content is None:
+                content = _safe_serialize(output)
+            reasoning = None
+            if hasattr(output, "additional_kwargs"):
+                reasoning = output.additional_kwargs.get("reasoning_content")
+            raw_tool_calls = getattr(output, "tool_calls", None) or []
+            tool_call_names = [
+                tc.get("name", "") if isinstance(tc, dict) else getattr(tc, "name", "")
+                for tc in raw_tool_calls
+            ]
+            logger.info(
+                "agent.llm.output thread_id=%s model=%s content=%s "
+                "reasoning=%s tool_calls=%s tool_call_names=%s "
+                "input_tokens=%s output_tokens=%s",
+                thread_id,
+                model_name or event_name,
+                _trunc(content),
+                _trunc(reasoning) if reasoning else "",
+                len(tool_call_names),
+                tool_call_names,
+                input_tokens,
+                output_tokens,
+            )
 
         elif kind == "on_tool_start":
             tool_name = event.get("name", "unknown")
             tool_input = event["data"].get("input", {})
             call_id = event.get("run_id", "")
+            logger.info(
+                "agent.tool.input thread_id=%s tool=%s call_id=%s input=%s",
+                thread_id,
+                tool_name,
+                call_id,
+                _trunc(_safe_serialize(tool_input)),
+            )
             yield {
                 "event": "tool_start",
                 "data": {
@@ -137,6 +214,13 @@ async def _stream_tokens(graph, state_input, config):
             tool_name = event.get("name", "unknown")
             tool_output = event["data"].get("output", "")
             call_id = event.get("run_id", "")
+            logger.info(
+                "agent.tool.output thread_id=%s tool=%s call_id=%s output=%s",
+                thread_id,
+                tool_name,
+                call_id,
+                _trunc(_safe_serialize(tool_output)),
+            )
             yield {
                 "event": "tool_end",
                 "data": {
@@ -254,6 +338,18 @@ async def chat(
         details=audit_details,
     )
 
+    logger.info(
+        "chat.request thread_id=%s flow_id=%s message=%s skill_names=%s "
+        "document_ids=%s dataset_ids=%s use_web_search=%s",
+        req.thread_id,
+        req.flow_id,
+        _trunc(req.message),
+        explicit_skill_names,
+        req.document_ids,
+        req.dataset_ids,
+        req.use_web_search,
+    )
+
     async def event_stream():
         client = get_langfuse_client()
         trace_id = ""
@@ -270,14 +366,16 @@ async def chat(
                 }),
             }
 
+        full_content = ""
         if client:
             trace_name = f"chat:{req.flow_id}:{req.thread_id}"
             with client.start_as_current_observation(
                 name=trace_name,
                 trace_id=trace_id,
             ) as span:
-                full_content = ""
-                async for chunk in _stream_tokens(graph, state_input, config):
+                async for chunk in _stream_tokens(
+                    graph, state_input, config, thread_id=req.thread_id
+                ):
                     evt = chunk.get("event", "message")
                     data = chunk.get("data", chunk)
                     if isinstance(data, dict) and "content" in data:
@@ -285,11 +383,21 @@ async def chat(
                     yield {"event": evt, "data": json.dumps(data)}
                 span.update(output=full_content)
         else:
-            async for chunk in _stream_tokens(graph, state_input, config):
+            async for chunk in _stream_tokens(
+                graph, state_input, config, thread_id=req.thread_id
+            ):
                 evt = chunk.get("event", "message")
                 data = chunk.get("data", chunk)
+                if isinstance(data, dict) and "content" in data:
+                    full_content += data.get("content", "")
                 yield {"event": evt, "data": json.dumps(data)}
 
+        logger.info(
+            "chat.response thread_id=%s flow_id=%s content=%s",
+            req.thread_id,
+            req.flow_id,
+            _trunc(full_content),
+        )
         yield {"event": "done", "data": "{}"}
 
     return EventSourceResponse(event_stream())

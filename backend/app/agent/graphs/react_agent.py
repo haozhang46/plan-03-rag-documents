@@ -1,7 +1,7 @@
 import socket
 from typing import Literal
 
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
@@ -10,6 +10,13 @@ from app.agent.tools.desktop.tools import build_desktop_tools
 from app.agent.tools.general import build_general_tools
 from app.config import get_settings
 from app.llm.factory import get_chat_model
+
+_FINALIZE_NUDGE = (
+    "Please provide your final answer to the user now based on the tool "
+    "results already available. If the information is insufficient, clearly "
+    "say that you could not find reliable results. Do not call any tools."
+)
+_FALLBACK_REPLY = "根据检索结果未能得到有效信息，请换个问法或稍后再试。"
 
 
 def _executor_alive() -> bool:
@@ -56,7 +63,20 @@ def _detect_tool_loop(state: AgentState) -> bool:
     return False
 
 
-def _should_continue(state: AgentState) -> Literal["tools", "__end__"]:
+def _empty_ai_content(msg: AIMessage) -> bool:
+    content = msg.content
+    if content is None:
+        return True
+    if isinstance(content, str):
+        return not content.strip()
+    if isinstance(content, list):
+        return len(content) == 0
+    return not str(content).strip()
+
+
+def _should_continue(
+    state: AgentState,
+) -> Literal["tools", "finalize", "fallback", "__end__"]:
     settings = get_settings()
     max_iter = settings.react_max_iterations
     iteration = state.get("react_iteration") or 0
@@ -72,10 +92,23 @@ def _should_continue(state: AgentState) -> Literal["tools", "__end__"]:
         if _detect_tool_loop(state):
             return END
         return "tools"
-    # Empty response → break loop instead of repeating
-    if isinstance(last, AIMessage) and (not last.content or not last.content.strip()):
-        return END
+    # Empty AI with no tool_calls: nudge once, then hard fallback
+    if isinstance(last, AIMessage) and _empty_ai_content(last):
+        if state.get("react_finalize_attempted"):
+            return "fallback"
+        return "finalize"
     return END
+
+
+def _finalize_nudge(state: AgentState) -> dict:
+    return {
+        "messages": [HumanMessage(content=_FINALIZE_NUDGE)],
+        "react_finalize_attempted": True,
+    }
+
+
+def _fallback_reply(state: AgentState) -> dict:
+    return {"messages": [AIMessage(content=_FALLBACK_REPLY)]}
 
 
 def _increment_iteration(state: AgentState) -> dict:
@@ -142,8 +175,21 @@ def build_react_graph(checkpointer=None):
     graph.add_node("agent", _call_model)
     graph.add_node("tools", tool_node)
     graph.add_node("increment", _increment_iteration)
+    graph.add_node("finalize", _finalize_nudge)
+    graph.add_node("fallback", _fallback_reply)
     graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", _should_continue, {"tools": "tools", END: END})
+    graph.add_conditional_edges(
+        "agent",
+        _should_continue,
+        {
+            "tools": "tools",
+            "finalize": "finalize",
+            "fallback": "fallback",
+            END: END,
+        },
+    )
     graph.add_edge("tools", "increment")
     graph.add_edge("increment", "agent")
+    graph.add_edge("finalize", "agent")
+    graph.add_edge("fallback", END)
     return graph.compile(checkpointer=checkpointer)

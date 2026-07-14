@@ -13,14 +13,33 @@ def client():
 
 
 class FakeChunk:
-    def __init__(self, content: str):
+    def __init__(self, content: str, reasoning: str | None = None):
         self.content = content
+        self.additional_kwargs = {}
+        if reasoning is not None:
+            self.additional_kwargs["reasoning_content"] = reasoning
 
 
 async def _fake_astream_message_only(*args, **kwargs):
     yield {
         "event": "on_chat_model_stream",
         "data": {"chunk": FakeChunk("hello")},
+    }
+    yield {
+        "event": "on_chain_end",
+        "name": "LangGraph",
+        "data": {"output": {}},
+    }
+
+
+async def _fake_astream_with_thinking(*args, **kwargs):
+    yield {
+        "event": "on_chat_model_stream",
+        "data": {"chunk": FakeChunk("", reasoning="step by step")},
+    }
+    yield {
+        "event": "on_chat_model_stream",
+        "data": {"chunk": FakeChunk("answer")},
     }
     yield {
         "event": "on_chain_end",
@@ -158,3 +177,29 @@ async def test_sse_stream_done_event():
     events = _parse_sse_events(response.text)
     event_types = [evt for evt, _ in events]
     assert "done" in event_types, f"Expected done event, got: {event_types}"
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_yields_thinking_event():
+    with _resolve_graph_patch(astream_fn=_fake_astream_with_thinking):
+        client = TestClient(app)
+        response = client.post(
+            "/v1/chat",
+            json={"thread_id": "t1", "message": "think"},
+            headers={"Authorization": "Bearer test"},
+        )
+
+    assert response.status_code == 200
+    events = _parse_sse_events(response.text)
+    event_types = [evt for evt, _ in events]
+    assert "thinking" in event_types, f"Expected thinking event, got: {event_types}"
+    assert "message" in event_types
+
+    thinking_payloads = [
+        json.loads(data) for evt, data in events if evt == "thinking"
+    ]
+    assert thinking_payloads[0]["content"] == "step by step"
+    message_payloads = [
+        json.loads(data) for evt, data in events if evt == "message"
+    ]
+    assert message_payloads[0]["content"] == "answer"

@@ -41,10 +41,42 @@ def test_should_continue_stops_without_tool_calls():
     assert _should_continue(state) == "__end__"
 
 
+def test_should_continue_routes_empty_to_finalize():
+    ai = AIMessage(content="")
+    state = {"messages": [HumanMessage(content="hi"), ai], "react_iteration": 0}
+    assert _should_continue(state) == "finalize"
+
+
+def test_should_continue_routes_empty_to_fallback_after_finalize():
+    ai = AIMessage(content="")
+    state = {
+        "messages": [ai],
+        "react_iteration": 0,
+        "react_finalize_attempted": True,
+    }
+    assert _should_continue(state) == "fallback"
+
+
 def test_should_continue_routes_to_tools():
     ai = AIMessage(content="", tool_calls=[{"name": "git_status", "args": {}, "id": "1"}])
     state = {"messages": [HumanMessage(content="hi"), ai], "react_iteration": 0}
     assert _should_continue(state) == "tools"
+
+
+def test_finalize_nudge_sets_flag():
+    from app.agent.graphs.react_agent import _finalize_nudge
+
+    out = _finalize_nudge({"messages": []})
+    assert out["react_finalize_attempted"] is True
+    assert len(out["messages"]) == 1
+    assert "final answer" in out["messages"][0].content.lower()
+
+
+def test_fallback_reply_message():
+    from app.agent.graphs.react_agent import _FALLBACK_REPLY, _fallback_reply
+
+    out = _fallback_reply({"messages": []})
+    assert out["messages"][0].content == _FALLBACK_REPLY
 
 
 def test_should_continue_respects_max_iterations(monkeypatch):
@@ -56,6 +88,74 @@ def test_should_continue_respects_max_iterations(monkeypatch):
     state = {"messages": [ai], "react_iteration": 2}
     assert _should_continue(state) == "__end__"
     get_settings.cache_clear()
+
+
+def test_should_continue_routes_tool_loop_to_finalize(monkeypatch):
+    monkeypatch.setenv("REACT_MAX_TOOL_LOOPS", "3")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    msgs = [
+        AIMessage(
+            content="searching",
+            tool_calls=[{"name": "web_search", "args": {"query": "a"}, "id": "1"}],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "b"}, "id": "2"}],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "c"}, "id": "3"}],
+        ),
+    ]
+    state = {"messages": msgs, "react_iteration": 2}
+    assert _should_continue(state) == "finalize"
+    get_settings.cache_clear()
+
+
+def test_should_continue_routes_tool_loop_to_fallback_after_finalize(monkeypatch):
+    monkeypatch.setenv("REACT_MAX_TOOL_LOOPS", "3")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    msgs = [
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "a"}, "id": "1"}],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "b"}, "id": "2"}],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "c"}, "id": "3"}],
+        ),
+    ]
+    state = {
+        "messages": msgs,
+        "react_iteration": 2,
+        "react_finalize_attempted": True,
+    }
+    assert _should_continue(state) == "fallback"
+    get_settings.cache_clear()
+
+
+def test_finalize_nudge_cancels_pending_tool_calls():
+    from langchain_core.messages import ToolMessage
+
+    from app.agent.graphs.react_agent import _finalize_nudge
+
+    ai = AIMessage(
+        content="looking up",
+        tool_calls=[{"name": "web_search", "args": {"query": "gz"}, "id": "tc-1"}],
+    )
+    out = _finalize_nudge({"messages": [ai]})
+    assert out["react_finalize_attempted"] is True
+    assert isinstance(out["messages"][0], ToolMessage)
+    assert out["messages"][0].tool_call_id == "tc-1"
+    assert "final answer" in out["messages"][1].content.lower()
 
 
 def test_build_react_graph_compiles():

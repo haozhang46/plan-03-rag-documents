@@ -13,16 +13,20 @@ from app.flows.langflow_registry import DynamicFlowRegistry
 from app.audit.store import MemoryAuditStore, PostgresAuditStore
 from app.auth.users_store import MemoryUsersStore, PostgresUsersStore
 from app.config import get_settings
+from app.logging_setup import setup_logging
 from app.middleware.rate_limit import RateLimitMiddleware, reset_rate_limiter
 from app.rag.bindings_store import MemoryRagflowBindingsStore, PostgresRagflowBindingsStore
 from app.rag.db import create_tables
 from app.sessions.store import MemorySessionStore, PostgresSessionStore
 
+setup_logging()
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # uvicorn may reconfigure logging on startup; re-attach the file handler
+    setup_logging()
     settings = get_settings()
     mode = settings.checkpointer.lower()
 

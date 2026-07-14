@@ -19,12 +19,26 @@ def test_get_chat_model_deepseek(monkeypatch):
     get_settings.cache_clear()
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-deepseek-key")
     monkeypatch.setenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.setenv("LLM_THINKING_ENABLED", "true")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "high")
     get_settings.cache_clear()
 
-    model = get_chat_model("deepseek", "deepseek-chat")
-    assert model.model_name == "deepseek-chat"
-    assert str(model.openai_api_base) == "https://api.deepseek.com/v1"
+    model = get_chat_model("deepseek", "deepseek-v4-flash")
+    assert model.model_name == "deepseek-v4-flash"
+    assert str(model.api_base) == "https://api.deepseek.com/v1"
     assert model.openai_api_key.get_secret_value() == "test-deepseek-key"
+    assert model.extra_body == {"thinking": {"type": "enabled"}}
+    assert model.reasoning_effort == "high"
+
+
+def test_get_chat_model_deepseek_thinking_disabled(monkeypatch):
+    get_settings.cache_clear()
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-deepseek-key")
+    monkeypatch.setenv("LLM_THINKING_ENABLED", "false")
+    get_settings.cache_clear()
+
+    model = get_chat_model("deepseek", "deepseek-v4-flash")
+    assert model.extra_body == {"thinking": {"type": "disabled"}}
 
 
 def test_get_chat_model_deepseek_missing_key(monkeypatch):

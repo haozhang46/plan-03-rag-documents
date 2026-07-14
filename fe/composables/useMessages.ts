@@ -87,23 +87,34 @@ export function useMessages(threadId: Ref<string | null>) {
 
   async function loadFromApi(flowId: string = "default") {
     const tid = threadId.value;
-    if (!tid) return;
+    if (!tid) return false;
     try {
       const url = `${config.public.apiBase}/v1/threads/${encodeURIComponent(tid)}/messages?flow_id=${encodeURIComponent(flowId)}`;
       const res = await apiFetch(url);
-      if (!res.ok) return;
-      const data: Array<{ role: string; content: string }> = await res.json();
+      if (!res.ok) return false;
+      const data: Array<{
+        role: string;
+        content: string;
+        thinking?: string;
+        toolRuns?: ChatMessage["toolRuns"];
+        citations?: string[];
+      }> = await res.json();
+      // Checkpoint is source of truth when it has messages; keep local on empty
+      // (MemorySaver / no history) so refresh does not wipe UI cache.
       if (data.length > 0) {
-        // Merge: prefer API data if it has more messages
-        if (data.length >= messages.value.length) {
-          messages.value = data.map((m) => ({
-            role: m.role as "user" | "assistant",
-            content: m.content,
-          }));
-        }
+        messages.value = data.map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: m.content,
+          ...(m.thinking ? { thinking: m.thinking } : {}),
+          ...(m.toolRuns?.length ? { toolRuns: m.toolRuns } : {}),
+          ...(m.citations?.length ? { citations: m.citations } : {}),
+        }));
+        save();
+        return true;
       }
+      return false;
     } catch {
-      // API unavailable, keep localStorage data
+      return false;
     }
   }
 

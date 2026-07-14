@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     default_llm_provider: str = "openai"
     default_model: str = "gpt-4o-mini"
+    # DeepSeek V4 thinking / chain-of-thought (ignored by other providers)
+    llm_thinking_enabled: bool = True
+    llm_reasoning_effort: Literal["high", "max"] = "high"
     skills_root: str = str(_DEFAULT_SKILLS_ROOT)
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None

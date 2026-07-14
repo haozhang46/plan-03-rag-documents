@@ -157,6 +157,9 @@ function copyThreadId() {
 onMounted(async () => {
   await load();
   await Promise.all([refreshFlows(), refreshSkills(), refreshDatasets()]);
+  if (activeThreadId.value) {
+    await loadFromApi(flowId.value);
+  }
 });
 
 async function newChat() {
@@ -165,9 +168,9 @@ async function newChat() {
   showCanvas.value = false;
 }
 
-function selectThread(id: string) {
+async function selectThread(id: string) {
   activeThreadId.value = id;
-  loadFromApi(flowId.value);
+  await loadFromApi(flowId.value);
 }
 
 async function deleteThread(id: string) {
@@ -184,8 +187,6 @@ async function onSend({ text }: { text: string }) {
   resetCanvas();
 
   try {
-    let toolCalled = false;
-    let postToolBuf = "";
     const gen = streamChat(threadId, text, {
       flowId: flowId.value,
       skillNames: selectedSkillNames.value.length
@@ -197,18 +198,16 @@ async function onSend({ text }: { text: string }) {
     });
     for await (const event of gen) {
       switch (event.type) {
+        case "thinking":
+          addThinkingChunk(event.content);
+          break;
         case "message":
-          if (toolCalled) {
-            postToolBuf += event.content;
-          } else {
-            addThinkingChunk(event.content);
-          }
+          addAssistantChunk(event.content, event.citations);
           break;
         case "trace":
           traceUrl.value = event.event.langfuse_url;
           break;
         case "tool_start":
-          toolCalled = true;
           applyToolStart({
             call_id: event.event.call_id,
             name: event.event.name,
@@ -234,18 +233,17 @@ async function onSend({ text }: { text: string }) {
             model: event.event.model,
           };
           break;
-        case "done":
-          if (postToolBuf) {
-            addAssistantChunk(postToolBuf);
-          }
-          // Remove empty assistant message if still no content
+        case "done": {
           const doneLastMsg = messages.value[messages.value.length - 1];
-          if (doneLastMsg?.role === "assistant" && !doneLastMsg.content && !doneLastMsg.thinking) {
+          if (
+            doneLastMsg?.role === "assistant" &&
+            !doneLastMsg.content &&
+            !doneLastMsg.thinking
+          ) {
             messages.value.pop();
-          } else if (doneLastMsg?.role === "assistant" && doneLastMsg.thinking && !doneLastMsg.content) {
-            addAssistantChunk(doneLastMsg.thinking);
           }
           break;
+        }
       }
     }
     const lastMsg = messages.value[messages.value.length - 1];

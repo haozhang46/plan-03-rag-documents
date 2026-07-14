@@ -22,6 +22,70 @@ class BingResult:
         self.snippet = snippet
 
 
+def _strip_html(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", text).strip()
+
+
+def _extract_snippet(block_html: str) -> str:
+    """Pull a readable caption/snippet from a Bing result block."""
+    patterns = [
+        r'<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>(.*?)</p>',
+        r'<div[^>]*class="[^"]*b_caption[^"]*"[^>]*>.*?<p[^>]*>(.*?)</p>',
+        r'<p[^>]*class="[^"]*b_snippet[^"]*"[^>]*>(.*?)</p>',
+        r'<div[^>]*class="[^"]*b_snippet[^"]*"[^>]*>(.*?)</div>',
+        r'<div[^>]*class="[^"]*b_caption[^"]*"[^>]*>(.*?)</div>',
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, block_html, re.DOTALL)
+        if m:
+            text = _strip_html(m.group(1))
+            if text:
+                return text
+    return ""
+
+
+def parse_bing_html(html: str, top_k: int = 5) -> list[BingResult]:
+    """Parse Bing SERP HTML into results (pure, no network)."""
+    items: list[tuple[str, str, str]] = []
+
+    # Primary: full b_algo blocks (title + snippet)
+    for block in re.finditer(
+        r'<li[^>]*class="[^"]*b_algo[^"]*"[^>]*>(.*?)</li>',
+        html,
+        re.DOTALL,
+    ):
+        block_html = block.group(0)
+        a = re.search(
+            r'<a[^>]*href="(https?://[^"]+)"[^>]*>(.*?)</a>',
+            block_html,
+            re.DOTALL,
+        )
+        if not a:
+            continue
+        url = a.group(1)
+        title = _strip_html(a.group(2))
+        if not title or url.startswith("https://r.bing.com"):
+            continue
+        items.append((url, title, _extract_snippet(block_html)))
+
+    # Fallback: h2 > a pattern (no snippet)
+    if not items:
+        for match in re.finditer(r"<h2>(.*?)</h2>", html, re.DOTALL):
+            a = re.search(
+                r'href="(https?://[^"]+)"[^>]*>(.*?)</a>', match.group(1), re.DOTALL
+            )
+            if a:
+                url = a.group(1)
+                title = _strip_html(a.group(2))
+                if title:
+                    items.append((url, title, ""))
+
+    return [
+        BingResult(title=title, url=url, snippet=snippet)
+        for url, title, snippet in items[:top_k]
+    ]
+
+
 def bing_search(query: str, top_k: int = 5) -> list[BingResult]:
     """Search Bing via HTML scraping. Returns up to top_k results."""
     import urllib.parse
@@ -36,37 +100,7 @@ def bing_search(query: str, top_k: int = 5) -> list[BingResult]:
     if resp.status_code != 200:
         return []
 
-    html = resp.text
-    items: list[tuple[str, str]] = []
-
-    # Primary: b_algo blocks
-    for block in re.finditer(
-        r'<li[^>]*class="[^"]*b_algo[^"]*"[^>]*>.*?'
-        r'<a[^>]*href="(https?://[^"]+)"[^>]*>(.*?)</a>',
-        html,
-        re.DOTALL,
-    ):
-        url = block.group(1)
-        title = re.sub(r"<[^>]+>", "", block.group(2)).strip()
-        if title and not url.startswith("https://r.bing.com"):
-            items.append((url, title))
-
-    # Fallback: h2 > a pattern
-    if not items:
-        for match in re.finditer(r"<h2>(.*?)</h2>", html, re.DOTALL):
-            a = re.search(
-                r'href="(https?://[^"]+)"[^>]*>(.*?)</a>', match.group(1), re.DOTALL
-            )
-            if a:
-                url = a.group(1)
-                title = re.sub(r"<[^>]+>", "", a.group(2)).strip()
-                if title:
-                    items.append((url, title))
-
-    results: list[BingResult] = []
-    for url, title in items[:top_k]:
-        results.append(BingResult(title=title, url=url))
-    return results
+    return parse_bing_html(resp.text, top_k=top_k)
 
 
 def format_bing_results(results: list[BingResult]) -> str:

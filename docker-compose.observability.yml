@@ -1,0 +1,79 @@
+# Local Elasticsearch + Kibana + Filebeat (optional; does not start with default compose).
+#
+# Start:
+#   docker compose -f docker-compose.observability.yml up -d
+#
+# UI / API:
+#   Kibana         http://localhost:5602
+#   Elasticsearch  http://localhost:9201
+#
+# Ports 9201 / 5602 avoid conflict with other local ELK (often on 9200 / 5601).
+#
+# Collects:
+#   - Host backend logs from ./logs/*.log (uvicorn via app.logging_setup)
+#   - Docker logs for compose project agentflowcontainer
+#
+# Kibana Discover:
+#   Create data view: af-logs-*
+#   Filters: message: "chat.request" OR "agent.llm" OR "chat.response"
+#   Or KQL: source: "host" and message: "chat.request"
+#
+# Stop / wipe:
+#   docker compose -f docker-compose.observability.yml down
+#   docker compose -f docker-compose.observability.yml down -v
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    platform: linux/arm64
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+      - cluster.name=agentflow-elk
+    ports:
+      - "9201:9200"
+    volumes:
+      - ./config/elasticsearch/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.3
+    platform: linux/arm64
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - XPACK_SECURITY_ENABLED=false
+      - SERVER_PUBLICBASEURL=http://localhost:5602
+    ports:
+      - "5602:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.15.3
+    platform: linux/arm64
+    hostname: agentflow-filebeat
+    user: root
+    command: ["filebeat", "-e", "-strict.perms=false"]
+    volumes:
+      - ./config/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - ./logs:/host-logs:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - filebeat-data:/usr/share/filebeat/data
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+
+volumes:
+  es-data:
+  filebeat-data:

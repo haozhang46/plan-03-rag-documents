@@ -44,6 +44,12 @@ export function useChat() {
             citations: event.chunk.citations,
           };
           break;
+        case "thinking":
+          yield {
+            type: "thinking",
+            content: event.chunk.content ?? "",
+          };
+          break;
         case "trace":
           yield { type: "trace", event: event.event };
           break;

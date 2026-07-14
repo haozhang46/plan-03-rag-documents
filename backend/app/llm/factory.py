@@ -3,6 +3,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 
 from app.config import get_settings
+from app.llm.deepseek import ThinkingChatDeepSeek
 
 
 def get_chat_model(
@@ -27,10 +28,15 @@ def get_chat_model(
     if provider == "deepseek":
         if not settings.deepseek_api_key:
             raise ValueError("DEEPSEEK_API_KEY not set")
-        return ChatOpenAI(
-            model=model,
-            api_key=settings.deepseek_api_key,
-            base_url=settings.deepseek_base_url,
-            streaming=True,
-        )
+        thinking_type = "enabled" if settings.llm_thinking_enabled else "disabled"
+        kwargs: dict = {
+            "model": model,
+            "api_key": settings.deepseek_api_key,
+            "api_base": settings.deepseek_base_url,
+            "streaming": True,
+            "extra_body": {"thinking": {"type": thinking_type}},
+        }
+        if settings.llm_thinking_enabled:
+            kwargs["reasoning_effort"] = settings.llm_reasoning_effort
+        return ThinkingChatDeepSeek(**kwargs)
     raise ValueError(f"Unknown provider: {provider}")
