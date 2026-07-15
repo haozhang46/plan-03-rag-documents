@@ -94,6 +94,8 @@ export function useMessages(threadId: Ref<string | null>) {
   function markClarificationSubmitting(clarificationId: string) {
     const msg = findClarification(clarificationId);
     if (!msg?.clarification) return;
+    // Sticky cancel: do not revive a cancelled card.
+    if (msg.clarification.status === "cancelled") return;
     msg.clarification = { ...msg.clarification, status: "submitting" };
     save();
   }
@@ -101,6 +103,13 @@ export function useMessages(threadId: Ref<string | null>) {
   function markClarificationPending(clarificationId: string) {
     const msg = findClarification(clarificationId);
     if (!msg?.clarification) return;
+    // Only from submitting/pending; ignore cancelled/answered (race after cancel).
+    if (
+      msg.clarification.status !== "submitting" &&
+      msg.clarification.status !== "pending"
+    ) {
+      return;
+    }
     msg.clarification = { ...msg.clarification, status: "pending" };
     save();
   }
@@ -112,6 +121,8 @@ export function useMessages(threadId: Ref<string | null>) {
   ) {
     const msg = findClarification(clarificationId);
     if (!msg?.clarification) return;
+    // Sticky cancel: late resume success must not overwrite cancel.
+    if (msg.clarification.status === "cancelled") return;
     msg.clarification = {
       ...msg.clarification,
       status: "answered",

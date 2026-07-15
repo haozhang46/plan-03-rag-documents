@@ -135,4 +135,32 @@ describe("useMessages clarification helpers", () => {
     expect(assistant?.clarification?.status).toBe("cancelled");
     expect(messages.value.at(-1)?.role).toBe("user");
   });
+
+  it("cancel/submit race: markClarificationPending does not revive cancelled", () => {
+    const threadId = ref<string | null>("t1");
+    const {
+      messages,
+      attachClarification,
+      markClarificationSubmitting,
+      addUserMessage,
+      markClarificationPending,
+      markClarificationAnswered,
+    } = useMessages(threadId);
+    attachClarification(samplePayload);
+    markClarificationSubmitting("c1");
+    addUserMessage("new question"); // cancels submitting card
+
+    const assistant = messages.value.find((m) => m.role === "assistant");
+    expect(assistant?.clarification?.status).toBe("cancelled");
+
+    // Late failure handler must not revive cancelled card
+    markClarificationPending("c1");
+    expect(assistant?.clarification?.status).toBe("cancelled");
+
+    // Sticky cancel: answered/submitting also no-op
+    markClarificationAnswered("c1", ["yes"]);
+    expect(assistant?.clarification?.status).toBe("cancelled");
+    markClarificationSubmitting("c1");
+    expect(assistant?.clarification?.status).toBe("cancelled");
+  });
 });
