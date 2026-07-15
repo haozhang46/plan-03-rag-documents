@@ -133,6 +133,135 @@ def test_pending_clarification_sse_empty_without_interrupt():
     )
 
 
+def test_pending_clarification_sse_mismatch_skips_emit():
+    from app.api.routes.chat import _pending_clarification_sse
+
+    opts = [ClarificationOption(id="yes", label="要")]
+    clarification_service.create_pending(
+        "default:t1", "call_old", "旧问题？", opts, False, True
+    )
+
+    class FakeInterrupt:
+        value = {
+            "clarification_id": "call_new",
+            "question": "新问题？",
+            "options": [{"id": "a", "label": "A"}],
+            "allow_multiple": False,
+            "allow_free_text": True,
+        }
+
+    class FakeState:
+        interrupts = (FakeInterrupt(),)
+
+    events = list(
+        _pending_clarification_sse(
+            FakeState(), client_thread_id="t1", thread_key="default:t1"
+        )
+    )
+    assert events == []
+    assert clarification_service.get_pending("default:t1").clarification_id == "call_old"
+
+
+def test_pending_clarification_sse_malformed_returns_empty():
+    from app.api.routes.chat import _pending_clarification_sse
+
+    class FakeInterrupt:
+        value = {
+            "clarification_id": "call_1",
+            # missing question / options
+        }
+
+    class FakeState:
+        interrupts = (FakeInterrupt(),)
+
+    assert (
+        _pending_clarification_sse(
+            FakeState(), client_thread_id="t1", thread_key="default:t1"
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
+async def test_cancel_drains_orphan_checkpoint_interrupt():
+    from app.api.routes.chat import _cancel_pending_clarification
+    from langgraph.types import Command
+
+    class FakeInterrupt:
+        value = {
+            "clarification_id": "call_orphan",
+            "question": "旧问题？",
+            "options": [{"id": "yes", "label": "要"}],
+            "allow_multiple": False,
+            "allow_free_text": True,
+        }
+
+    class InterruptedState:
+        interrupts = (FakeInterrupt(),)
+
+    mock_graph = MagicMock()
+    mock_graph.aget_state = AsyncMock(return_value=InterruptedState())
+    mock_graph.ainvoke = AsyncMock(return_value={})
+    config = {"configurable": {"thread_id": "default:t1"}}
+
+    assert clarification_service.get_pending("default:t1") is None
+    await _cancel_pending_clarification(mock_graph, config)
+
+    mock_graph.ainvoke.assert_awaited()
+    resume_arg = mock_graph.ainvoke.await_args.args[0]
+    assert isinstance(resume_arg, Command)
+    assert resume_arg.resume["cancelled"] is True
+    assert resume_arg.resume["clarification_id"] == "call_orphan"
+    assert resume_arg.resume["selected_option_ids"] == []
+    assert resume_arg.resume["selected_labels"] == []
+    assert resume_arg.resume["free_text"] == ""
+
+
+def test_chat_drains_orphan_checkpoint_without_service_pending():
+    """New chat with empty service but checkpoint interrupt still drains."""
+    from langgraph.types import Command
+
+    class FakeInterrupt:
+        value = {
+            "clarification_id": "call_orphan",
+            "question": "旧问题？",
+            "options": [{"id": "yes", "label": "要"}],
+            "allow_multiple": False,
+            "allow_free_text": True,
+        }
+
+    class InterruptedState:
+        interrupts = (FakeInterrupt(),)
+
+    mock_graph = MagicMock()
+    mock_graph.astream_events = _fake_astream_message_only
+    mock_graph.aget_state = AsyncMock(
+        side_effect=[InterruptedState(), _empty_state()]
+    )
+    mock_graph.ainvoke = AsyncMock(return_value={})
+    mock_spec = type("Spec", (), {"default_skill_names": []})()
+
+    assert clarification_service.get_pending("default:t1") is None
+
+    with patch(
+        "app.api.routes.chat._resolve_graph", return_value=(mock_graph, mock_spec)
+    ):
+        with patch("app.api.routes.chat.get_langfuse_client", return_value=None):
+            client = TestClient(app)
+            response = client.post(
+                "/v1/chat",
+                json={"thread_id": "t1", "message": "new question"},
+                headers={"Authorization": "Bearer test"},
+            )
+
+    assert response.status_code == 200
+    mock_graph.ainvoke.assert_awaited()
+    resume_arg = mock_graph.ainvoke.await_args.args[0]
+    assert isinstance(resume_arg, Command)
+    assert resume_arg.resume["cancelled"] is True
+    assert resume_arg.resume["clarification_id"] == "call_orphan"
+
+
 def test_chat_sse_emits_clarification_and_awaiting_done():
     class FakeInterrupt:
         value = {
