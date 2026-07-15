@@ -2,6 +2,7 @@
 from langchain_core.tools import tool
 from app.web.searxng_client import SearXNGClient
 from app.web.bing_client import bing_search, format_bing_results
+from app.agent.tools.ask_question import ask_question
 from app.agent.tools.run_python import run_python as _run_python_exec
 from app.skills.registry import SkillRegistry
 from app.skills.models import SkillMeta, SkillType, SkillVisibility
@@ -321,4 +322,4 @@ def smart_search(query: str) -> str:
 
 
 def build_general_tools() -> list:
-    return [web_search, run_python, create_plan, find_skill, create_skill, find_skill_online, install_skill, bilibili_search, ragflow_list_datasets, ragflow_save_search, ragflow_query, smart_search]
+    return [web_search, run_python, create_plan, find_skill, create_skill, find_skill_online, install_skill, bilibili_search, ragflow_list_datasets, ragflow_save_search, ragflow_query, smart_search, ask_question]

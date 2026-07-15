@@ -90,5 +90,9 @@ class ClarificationService:
         rec.status = "cancelled"
         return rec
 
+    def _reset_for_tests(self) -> None:
+        self._records.clear()
+        self._pending_by_thread.clear()
+
 
 clarification_service = ClarificationService()

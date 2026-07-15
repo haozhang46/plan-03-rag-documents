@@ -178,6 +178,7 @@ def _build_system_prompt(has_desktop: bool) -> str:
         "• bilibili_search(keyword) - search Bilibili for videos",
         "• run_python(code) - execute Python code for calculations or data analysis",
         "• create_plan(steps) - break down complex tasks into steps",
+        "• ask_question(...) - ask the user a structured clarifying question and wait",
     ]
     if has_desktop:
         lines.append("• read_file, list_dir, git_status, git_diff, run_shell - workspace tools")
