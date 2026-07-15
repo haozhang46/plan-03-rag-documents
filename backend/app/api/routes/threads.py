@@ -6,11 +6,17 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.agent.clarification import clarification_service
 from app.agent.models.clarification import ClarificationAnswerRequest
-from app.api.routes.chat import _after_stream_clarification_events, _stream_tokens
+from app.api.routes.chat import (
+    _after_stream_clarification_events,
+    _stream_tokens,
+    _sync_pending_from_interrupt,
+)
 from app.api.thread_messages import checkpoint_messages_to_ui
 from app.auth.tenant import TenantDep
 
 router = APIRouter(prefix="/v1")
+
+_CONFLICT_PHRASES = ("already answered", "already cancelled")
 
 
 def _checkpoint_thread_id(flow_id: str, client_thread_id: str) -> str:
@@ -25,6 +31,13 @@ def _resolve_graph_for_thread(request: Request, flow_id: str):
         return registry.get(flow_id)
     except KeyError:
         raise HTTPException(status_code=400, detail=f"unknown flow_id: {flow_id}")
+
+
+def _http_error_for_value_error(exc: ValueError) -> HTTPException:
+    msg = str(exc)
+    lower = msg.lower()
+    code = 409 if any(p in lower for p in _CONFLICT_PHRASES) else 400
+    return HTTPException(status_code=code, detail=msg)
 
 
 @router.get("/threads/{thread_id}/messages")
@@ -65,30 +78,71 @@ async def answer_clarification(
     flow_id: str = Query("default"),
 ) -> EventSourceResponse:
     thread_key = _checkpoint_thread_id(flow_id, thread_id)
-    # Resolve graph before validate_and_answer so a failed resolve cannot
-    # leave the clarification marked answered while the interrupt remains.
+    # Resolve graph before validate so a failed resolve cannot leave the
+    # clarification marked answered while the interrupt remains.
     graph = _resolve_graph_for_thread(request, flow_id)
     config = {"configurable": {"thread_id": thread_key}}
 
     try:
-        payload = clarification_service.validate_and_answer(
+        payload = clarification_service.validate_answer(
             thread_key,
             clarification_id,
             body.selected_option_ids,
             body.free_text,
         )
     except KeyError:
-        raise HTTPException(status_code=404, detail="clarification not found")
+        # In-memory miss (e.g. process restart): rehydrate from checkpointer interrupt.
+        try:
+            state = await graph.aget_state(config)
+        except Exception:
+            raise HTTPException(status_code=404, detail="clarification not found")
+        if (
+            _sync_pending_from_interrupt(
+                state,
+                thread_key=thread_key,
+                expected_clarification_id=clarification_id,
+            )
+            is None
+        ):
+            raise HTTPException(status_code=404, detail="clarification not found")
+        try:
+            payload = clarification_service.validate_answer(
+                thread_key,
+                clarification_id,
+                body.selected_option_ids,
+                body.free_text,
+            )
+        except KeyError:
+            raise HTTPException(status_code=404, detail="clarification not found")
+        except ValueError as exc:
+            raise _http_error_for_value_error(exc)
     except ValueError as exc:
-        msg = str(exc)
-        code = 409 if "already answered" in msg.lower() else 400
-        raise HTTPException(status_code=code, detail=msg)
+        raise _http_error_for_value_error(exc)
 
     async def event_stream():
-        async for chunk in _stream_tokens(
-            graph, Command(resume=payload), config, thread_id=thread_id
-        ):
-            yield {"event": chunk["event"], "data": json.dumps(chunk.get("data", {}))}
+        # Mark answered only after resume stream successfully starts so a failed
+        # resume leaves status pending and FE retry does not get 409.
+        answered = False
+        try:
+            async for chunk in _stream_tokens(
+                graph, Command(resume=payload), config, thread_id=thread_id
+            ):
+                if not answered:
+                    clarification_service.mark_answered(
+                        thread_key, clarification_id, payload
+                    )
+                    answered = True
+                yield {
+                    "event": chunk["event"],
+                    "data": json.dumps(chunk.get("data", {})),
+                }
+            if not answered:
+                clarification_service.mark_answered(
+                    thread_key, clarification_id, payload
+                )
+        except Exception:
+            # Leave pending for retry when stream never started successfully.
+            raise
         async for ev in _after_stream_clarification_events(
             graph, config, client_thread_id=thread_id
         ):

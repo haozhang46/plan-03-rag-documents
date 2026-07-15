@@ -339,21 +339,39 @@ async def _drain_clarification_interrupt(graph, config, clarification_id: str) -
         )
 
 
-def _pending_clarification_sse(
-    state, *, client_thread_id: str, thread_key: str
-) -> list[dict]:
+def _sync_pending_from_interrupt(
+    state,
+    *,
+    thread_key: str,
+    expected_clarification_id: str | None = None,
+) -> dict | None:
+    """Ensure ClarificationService pending matches a clarification interrupt.
+
+    Creates pending from interrupt fields when the in-memory record is missing
+    (e.g. after process restart). Returns the interrupt value dict on success,
+    or None when there is no usable matching interrupt / on pending mismatch.
+    """
     value = _clarification_interrupt_value(state)
     if value is None:
-        return []
+        return None
 
     clarification_id = value["clarification_id"]
+    if (
+        expected_clarification_id is not None
+        and clarification_id != expected_clarification_id
+    ):
+        return None
+
     question = value.get("question")
     options = value.get("options")
     if not isinstance(question, str) or not isinstance(options, list):
-        return []
+        return None
 
     pending = clarification_service.get_pending(thread_key)
     if pending is None:
+        if clarification_service.get(thread_key, clarification_id) is not None:
+            # Record exists but is not pending (answered/cancelled) — do not recreate.
+            return None
         try:
             parsed_options = [ClarificationOption.model_validate(o) for o in options]
         except Exception:
@@ -362,15 +380,23 @@ def _pending_clarification_sse(
                 thread_key,
                 clarification_id,
             )
-            return []
-        clarification_service.create_pending(
-            thread_key,
-            clarification_id,
-            question,
-            parsed_options,
-            value.get("allow_multiple", False),
-            value.get("allow_free_text", True),
-        )
+            return None
+        try:
+            clarification_service.create_pending(
+                thread_key,
+                clarification_id,
+                question,
+                parsed_options,
+                value.get("allow_multiple", False),
+                value.get("allow_free_text", True),
+            )
+        except ValueError:
+            logger.warning(
+                "clarification.rehydrate_failed thread_key=%s clarification_id=%s",
+                thread_key,
+                clarification_id,
+            )
+            return None
     elif pending.clarification_id != clarification_id:
         logger.warning(
             "clarification.pending_mismatch thread_key=%s pending_id=%s interrupt_id=%s",
@@ -379,16 +405,26 @@ def _pending_clarification_sse(
             clarification_id,
         )
         # Do not emit SSE keyed on interrupt id — answer API uses service pending.
+        return None
+
+    return value
+
+
+def _pending_clarification_sse(
+    state, *, client_thread_id: str, thread_key: str
+) -> list[dict]:
+    value = _sync_pending_from_interrupt(state, thread_key=thread_key)
+    if value is None:
         return []
 
     return [
         {
             "event": "clarification",
             "data": {
-                "clarification_id": clarification_id,
+                "clarification_id": value["clarification_id"],
                 "thread_id": client_thread_id,
-                "question": question,
-                "options": options,
+                "question": value["question"],
+                "options": value["options"],
                 "allow_multiple": value.get("allow_multiple", False),
                 "allow_free_text": value.get("allow_free_text", True),
                 "status": "pending",

@@ -81,6 +81,141 @@ def test_answer_already_answered_returns_409(client):
     assert r.status_code == 409
 
 
+def test_answer_already_cancelled_returns_409(client):
+    clarification_service.create_pending(
+        "default:t1",
+        "c1",
+        "Q?",
+        [ClarificationOption(id="yes", label="Yes")],
+        False,
+        True,
+    )
+    clarification_service.cancel_pending("default:t1")
+    r = client.post(
+        "/v1/threads/t1/clarifications/c1?flow_id=default",
+        json={"selected_option_ids": ["yes"]},
+    )
+    assert r.status_code == 409
+    assert "cancelled" in r.json()["detail"].lower()
+
+
+def test_answer_resume_failure_keeps_pending_for_retry(client, monkeypatch):
+    clarification_service.create_pending(
+        "default:t1",
+        "c1",
+        "Q?",
+        [ClarificationOption(id="yes", label="Yes")],
+        False,
+        True,
+    )
+
+    calls = {"n": 0}
+
+    async def flaky_astream(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("resume boom")
+            yield  # pragma: no cover — makes this an async generator
+        yield {
+            "event": "on_chat_model_stream",
+            "data": {"chunk": FakeChunk("ok")},
+        }
+        yield {
+            "event": "on_chain_end",
+            "name": "LangGraph",
+            "data": {"output": {}},
+        }
+
+    mock_graph = MagicMock()
+    mock_graph.astream_events = flaky_astream
+    mock_graph.aget_state = AsyncMock(return_value=MagicMock(interrupts=()))
+    monkeypatch.setattr(
+        "app.api.routes.threads._resolve_graph_for_thread",
+        lambda request, flow_id: mock_graph,
+    )
+
+    try:
+        with client.stream(
+            "POST",
+            "/v1/threads/t1/clarifications/c1?flow_id=default",
+            json={"selected_option_ids": ["yes"]},
+        ) as resp:
+            assert resp.status_code == 200
+            "".join(resp.iter_text())
+        pytest.fail("expected resume stream to fail")
+    except BaseException as exc:
+        # sse-starlette may raise RuntimeError or wrap it in ExceptionGroup
+        flat = (
+            list(exc.exceptions)
+            if isinstance(exc, BaseExceptionGroup)
+            else [exc]
+        )
+        assert any(
+            isinstance(e, RuntimeError) and "resume boom" in str(e) for e in flat
+        )
+
+    assert clarification_service.get("default:t1", "c1").status == "pending"
+    assert clarification_service.get_pending("default:t1") is not None
+
+    with client.stream(
+        "POST",
+        "/v1/threads/t1/clarifications/c1?flow_id=default",
+        json={"selected_option_ids": ["yes"]},
+    ) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+    assert "event: message" in body
+    assert clarification_service.get("default:t1", "c1").status == "answered"
+
+
+def test_answer_rehydrates_from_interrupt_when_missing(client, monkeypatch):
+    interrupt_value = {
+        "clarification_id": "c1",
+        "question": "Q?",
+        "options": [{"id": "yes", "label": "Yes"}],
+        "allow_multiple": False,
+        "allow_free_text": True,
+    }
+    interrupt = MagicMock()
+    interrupt.value = interrupt_value
+
+    async def fake_astream(*args, **kwargs):
+        yield {
+            "event": "on_chat_model_stream",
+            "data": {"chunk": FakeChunk("ok")},
+        }
+        yield {
+            "event": "on_chain_end",
+            "name": "LangGraph",
+            "data": {"output": {}},
+        }
+
+    mock_graph = MagicMock()
+    mock_graph.astream_events = fake_astream
+    mock_graph.aget_state = AsyncMock(
+        side_effect=[
+            MagicMock(interrupts=(interrupt,)),
+            MagicMock(interrupts=()),
+        ]
+    )
+    monkeypatch.setattr(
+        "app.api.routes.threads._resolve_graph_for_thread",
+        lambda request, flow_id: mock_graph,
+    )
+
+    assert clarification_service.get("default:t1", "c1") is None
+
+    with client.stream(
+        "POST",
+        "/v1/threads/t1/clarifications/c1?flow_id=default",
+        json={"selected_option_ids": ["yes"]},
+    ) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+    assert "event: message" in body
+    assert clarification_service.get("default:t1", "c1").status == "answered"
+
+
 def test_answer_streams_after_resume(client, monkeypatch):
     clarification_service.create_pending(
         "default:t1",

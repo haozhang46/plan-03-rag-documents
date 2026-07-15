@@ -38,13 +38,14 @@ class ClarificationService:
             return None
         return self._records.get((thread_key, clarification_id))
 
-    def validate_and_answer(
+    def validate_answer(
         self,
         thread_key: str,
         clarification_id: str,
         selected_option_ids: list[str],
         free_text: str | None,
     ) -> dict:
+        """Validate selection and build resume payload without mutating status."""
         rec = self._records.get((thread_key, clarification_id))
         if rec is None:
             raise KeyError(clarification_id)
@@ -67,7 +68,7 @@ class ClarificationService:
 
         labels_by_id = {opt.id: opt.label for opt in rec.options}
         selected_labels = [labels_by_id[option_id] for option_id in selected_option_ids]
-        answer = {
+        return {
             "clarification_id": clarification_id,
             "question": rec.question,
             "selected_option_ids": selected_option_ids,
@@ -75,9 +76,36 @@ class ClarificationService:
             "free_text": free_text or "",
             "cancelled": False,
         }
+
+    def mark_answered(
+        self,
+        thread_key: str,
+        clarification_id: str,
+        answer: dict,
+    ) -> None:
+        """Commit pending clarification as answered (after resume stream starts)."""
+        rec = self._records.get((thread_key, clarification_id))
+        if rec is None:
+            raise KeyError(clarification_id)
+        if rec.status == "answered":
+            raise ValueError("already answered")
+        if rec.status == "cancelled":
+            raise ValueError("already cancelled")
         rec.status = "answered"
         rec.answer = answer
         self._pending_by_thread.pop(thread_key, None)
+
+    def validate_and_answer(
+        self,
+        thread_key: str,
+        clarification_id: str,
+        selected_option_ids: list[str],
+        free_text: str | None,
+    ) -> dict:
+        answer = self.validate_answer(
+            thread_key, clarification_id, selected_option_ids, free_text
+        )
+        self.mark_answered(thread_key, clarification_id, answer)
         return answer
 
     def cancel_pending(self, thread_key: str) -> ClarificationRecord | None:

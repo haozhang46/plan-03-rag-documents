@@ -125,7 +125,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             }
                         ),
                     }
-            yield {"event": "done", "data": "{}"}
+            yield {
+                "event": "done",
+                "data": json.dumps({"awaiting_clarification": False}),
+            }
 
         return EventSourceResponse(event_stream())
 
