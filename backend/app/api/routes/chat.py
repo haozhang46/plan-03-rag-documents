@@ -3,9 +3,12 @@ import logging
 
 from fastapi import APIRouter, HTTPException, Request
 from langchain_core.messages import HumanMessage
+from langgraph.types import Command
 from pydantic import BaseModel
 from sse_starlette.sse import EventSourceResponse
 
+from app.agent.clarification import clarification_service
+from app.agent.models.clarification import ClarificationOption
 from app.auth.identity import get_request_identity
 from app.auth.tenant import TenantDep
 from app.audit.store import write_audit
@@ -297,6 +300,94 @@ def _safe_serialize(obj):
         return "[unserializable]"
 
 
+def _pending_clarification_sse(
+    state, *, client_thread_id: str, thread_key: str
+) -> list[dict]:
+    interrupts = getattr(state, "interrupts", None) or ()
+    if not interrupts:
+        return []
+    value = interrupts[0].value
+    if not isinstance(value, dict) or "clarification_id" not in value:
+        return []
+
+    clarification_id = value["clarification_id"]
+    pending = clarification_service.get_pending(thread_key)
+    if pending is None:
+        clarification_service.create_pending(
+            thread_key,
+            clarification_id,
+            value["question"],
+            [ClarificationOption.model_validate(o) for o in value["options"]],
+            value.get("allow_multiple", False),
+            value.get("allow_free_text", True),
+        )
+    elif pending.clarification_id != clarification_id:
+        logger.warning(
+            "clarification.pending_mismatch thread_key=%s pending_id=%s interrupt_id=%s",
+            thread_key,
+            pending.clarification_id,
+            clarification_id,
+        )
+
+    return [
+        {
+            "event": "clarification",
+            "data": {
+                "clarification_id": clarification_id,
+                "thread_id": client_thread_id,
+                "question": value["question"],
+                "options": value["options"],
+                "allow_multiple": value.get("allow_multiple", False),
+                "allow_free_text": value.get("allow_free_text", True),
+                "status": "pending",
+            },
+        }
+    ]
+
+
+async def _cancel_pending_clarification(graph, config) -> None:
+    """Cancel any pending clarification and drain the graph interrupt."""
+    thread_key = config["configurable"]["thread_id"]
+    pending = clarification_service.get_pending(thread_key)
+    if pending is None:
+        return
+    clarification_service.cancel_pending(thread_key)
+    try:
+        await graph.ainvoke(
+            Command(
+                resume={
+                    "clarification_id": pending.clarification_id,
+                    "cancelled": True,
+                    "selected_option_ids": [],
+                    "selected_labels": [],
+                    "free_text": "",
+                }
+            ),
+            config,
+        )
+    except Exception:
+        pass  # best-effort drain; still proceed with the new message
+
+
+async def _after_stream_clarification_events(
+    graph, config, *, client_thread_id: str
+):
+    """Yield clarification SSE (if any) then done with awaiting_clarification.
+
+    Shared by chat and (Task 4) resume paths.
+    """
+    state = await graph.aget_state(config)
+    thread_key = config["configurable"]["thread_id"]
+    clar_events = _pending_clarification_sse(
+        state, client_thread_id=client_thread_id, thread_key=thread_key
+    )
+    for ev in clar_events:
+        yield {"event": ev["event"], "data": json.dumps(ev["data"])}
+    yield {
+        "event": "done",
+        "data": json.dumps({"awaiting_clarification": bool(clar_events)}),
+    }
+
 def _langfuse_url(trace_id: str) -> str:
     settings = get_settings()
     host = (settings.langfuse_host or "https://cloud.langfuse.com").rstrip("/")
@@ -340,6 +431,8 @@ async def chat(
         request, req.flow_id, req.thread_id, ragflow_client=ragflow_client, access_token=access_token
     )
     state_input = _build_input(req, explicit_skill_names)
+
+    await _cancel_pending_clarification(graph, config)
 
     audit_details = {
         "message_length": len(req.message),
@@ -416,6 +509,10 @@ async def chat(
             req.flow_id,
             _trunc(full_content),
         )
-        yield {"event": "done", "data": "{}"}
+
+        async for ev in _after_stream_clarification_events(
+            graph, config, client_thread_id=req.thread_id
+        ):
+            yield ev
 
     return EventSourceResponse(event_stream())

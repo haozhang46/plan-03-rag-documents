@@ -1,10 +1,16 @@
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+
+
+def _empty_graph_state():
+    state = MagicMock()
+    state.interrupts = ()
+    return state
 
 
 @pytest.fixture
@@ -108,6 +114,8 @@ def _parse_sse_events(body: str) -> list[tuple[str, str]]:
 def _resolve_graph_patch(astream_fn=_fake_astream_message_only):
     mock_graph = MagicMock()
     mock_graph.astream_events = astream_fn
+    mock_graph.aget_state = AsyncMock(return_value=_empty_graph_state())
+    mock_graph.ainvoke = AsyncMock()
     mock_spec = type("Spec", (), {"default_skill_names": []})()
     return patch(
         "app.api.routes.chat._resolve_graph",
@@ -150,6 +158,8 @@ async def test_sse_stream_yields_trace_event():
 async def test_sse_stream_yields_tool_events():
     mock_graph = MagicMock()
     mock_graph.astream_events = _fake_astream_with_tools
+    mock_graph.aget_state = AsyncMock(return_value=_empty_graph_state())
+    mock_graph.ainvoke = AsyncMock(return_value={})
     mock_spec = type("Spec", (), {"default_skill_names": []})()
 
     with patch("app.api.routes.chat._resolve_graph", return_value=(mock_graph, mock_spec)):
@@ -202,6 +212,8 @@ async def test_sse_stream_done_event():
     events = _parse_sse_events(response.text)
     event_types = [evt for evt, _ in events]
     assert "done" in event_types, f"Expected done event, got: {event_types}"
+    done = json.loads(next(data for evt, data in events if evt == "done"))
+    assert done == {"awaiting_clarification": False}
 
 
 @pytest.mark.asyncio
