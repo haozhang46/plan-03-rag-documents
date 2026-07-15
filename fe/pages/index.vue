@@ -114,6 +114,7 @@
 
 <script setup lang="ts">
 import type { ChatStreamEvent } from "~/types";
+import { shouldPopEmptyAssistantShell } from "~/composables/clarificationShell";
 
 const { threads, activeThreadId, create, updateTitle, remove, toggleStar, load } =
   useThreads();
@@ -240,17 +241,11 @@ async function handleStreamEvent(event: ChatStreamEvent) {
       break;
     case "done": {
       const doneLastMsg = messages.value[messages.value.length - 1];
-      const keepClarificationShell =
-        !!event.awaiting_clarification ||
-        (doneLastMsg?.role === "assistant" &&
-          !!doneLastMsg.clarification &&
-          !doneLastMsg.content &&
-          !doneLastMsg.thinking);
       if (
-        doneLastMsg?.role === "assistant" &&
-        !doneLastMsg.content &&
-        !doneLastMsg.thinking &&
-        !keepClarificationShell
+        shouldPopEmptyAssistantShell(
+          doneLastMsg,
+          !!event.awaiting_clarification,
+        )
       ) {
         messages.value.pop();
       }
