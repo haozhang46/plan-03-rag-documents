@@ -127,6 +127,7 @@ const {
   applyToolEnd,
   attachClarification,
   markClarificationSubmitting,
+  markClarificationPending,
   markClarificationAnswered,
   loadFromApi,
 } = useMessages(activeThreadId);
@@ -321,6 +322,7 @@ async function onClarify(payload: {
       payload.freeText,
     );
   } catch (e) {
+    markClarificationPending(payload.clarificationId);
     addAssistantChunk(`Error: ${(e as Error).message}`);
   } finally {
     loading.value = false;

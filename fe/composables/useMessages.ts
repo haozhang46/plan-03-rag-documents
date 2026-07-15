@@ -50,8 +50,12 @@ export function useMessages(threadId: Ref<string | null>) {
 
   function cancelPendingOnLastAssistant() {
     const last = messages.value[messages.value.length - 1];
-    if (last?.role === "assistant" && last.clarification?.status === "pending") {
-      last.clarification = { ...last.clarification, status: "cancelled" };
+    const status = last?.clarification?.status;
+    if (
+      last?.role === "assistant" &&
+      (status === "pending" || status === "submitting")
+    ) {
+      last.clarification = { ...last.clarification!, status: "cancelled" };
     }
   }
 
@@ -91,6 +95,13 @@ export function useMessages(threadId: Ref<string | null>) {
     const msg = findClarification(clarificationId);
     if (!msg?.clarification) return;
     msg.clarification = { ...msg.clarification, status: "submitting" };
+    save();
+  }
+
+  function markClarificationPending(clarificationId: string) {
+    const msg = findClarification(clarificationId);
+    if (!msg?.clarification) return;
+    msg.clarification = { ...msg.clarification, status: "pending" };
     save();
   }
 
@@ -200,6 +211,7 @@ export function useMessages(threadId: Ref<string | null>) {
     applyToolEnd,
     attachClarification,
     markClarificationSubmitting,
+    markClarificationPending,
     markClarificationAnswered,
     cancelClarification,
     loadFromApi,

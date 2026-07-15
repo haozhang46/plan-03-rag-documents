@@ -101,4 +101,38 @@ describe("useMessages clarification helpers", () => {
 
     expect(messages.value.at(-1)?.clarification?.status).toBe("submitting");
   });
+
+  it("markClarificationPending resets submitting clarification to pending", () => {
+    const threadId = ref<string | null>("t1");
+    const {
+      messages,
+      attachClarification,
+      markClarificationSubmitting,
+      markClarificationPending,
+    } = useMessages(threadId);
+    attachClarification(samplePayload);
+    markClarificationSubmitting("c1");
+
+    markClarificationPending("c1");
+
+    expect(messages.value.at(-1)?.clarification?.status).toBe("pending");
+  });
+
+  it("addUserMessage cancels submitting clarification on last assistant", () => {
+    const threadId = ref<string | null>("t1");
+    const {
+      messages,
+      attachClarification,
+      markClarificationSubmitting,
+      addUserMessage,
+    } = useMessages(threadId);
+    attachClarification(samplePayload);
+    markClarificationSubmitting("c1");
+
+    addUserMessage("new question");
+
+    const assistant = messages.value.find((m) => m.role === "assistant");
+    expect(assistant?.clarification?.status).toBe("cancelled");
+    expect(messages.value.at(-1)?.role).toBe("user");
+  });
 });
