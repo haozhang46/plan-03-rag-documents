@@ -16,7 +16,7 @@ def test_prepare_injects_skills_system_message(skills_fixture, monkeypatch):
     assert isinstance(sys_msg, SystemMessage)
     assert "<skills>" in sys_msg.content
     assert "test-driven-development" in sys_msg.content
-    assert "# TDD" in sys_msg.content
+    assert "# Test-Driven Development (TDD)" in sys_msg.content
 
 
 def test_prepare_noop_when_no_match(skills_fixture, monkeypatch):
