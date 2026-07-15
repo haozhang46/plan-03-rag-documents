@@ -65,7 +65,33 @@ async def get_thread_messages(
         return []
 
     messages: list = state.values.get("messages", [])
-    return checkpoint_messages_to_ui(messages)
+    ui = checkpoint_messages_to_ui(messages)
+    thread_key = _checkpoint_thread_id(flow_id, thread_id)
+    _sync_pending_from_interrupt(state, thread_key=thread_key)
+    pending = clarification_service.get_pending(thread_key)
+    if pending is None:
+        return ui
+
+    clar_ui = {
+        "clarificationId": pending.clarification_id,
+        "threadId": thread_id,
+        "question": pending.question,
+        "options": [{"id": o.id, "label": o.label} for o in pending.options],
+        "allowMultiple": pending.allow_multiple,
+        "allowFreeText": pending.allow_free_text,
+        "status": pending.status,
+    }
+    if ui and ui[-1].get("role") == "assistant":
+        ui[-1] = {**ui[-1], "clarification": clar_ui}
+    else:
+        ui.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "clarification": clar_ui,
+            }
+        )
+    return ui
 
 
 @router.post("/threads/{thread_id}/clarifications/{clarification_id}")

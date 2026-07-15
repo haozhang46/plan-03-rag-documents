@@ -274,3 +274,76 @@ def test_answer_streams_after_resume(client, monkeypatch):
         "free_text": "",
         "cancelled": False,
     }
+
+
+def test_get_messages_attaches_pending_clarification(client, monkeypatch):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    clarification_service.create_pending(
+        "default:t1",
+        "c1",
+        "Q?",
+        [ClarificationOption(id="yes", label="Yes")],
+        False,
+        True,
+    )
+
+    state = MagicMock()
+    state.values = {
+        "messages": [
+            HumanMessage(content="hi"),
+            AIMessage(content="thinking…"),
+        ]
+    }
+    state.interrupts = ()
+    mock_graph = MagicMock()
+    mock_graph.aget_state = AsyncMock(return_value=state)
+    monkeypatch.setattr(
+        "app.api.routes.threads._resolve_graph_for_thread",
+        lambda request, flow_id: mock_graph,
+    )
+
+    r = client.get("/v1/threads/t1/messages?flow_id=default")
+    assert r.status_code == 200
+    data = r.json()
+    assert data[-1]["role"] == "assistant"
+    assert data[-1]["clarification"] == {
+        "clarificationId": "c1",
+        "threadId": "t1",
+        "question": "Q?",
+        "options": [{"id": "yes", "label": "Yes"}],
+        "allowMultiple": False,
+        "allowFreeText": True,
+        "status": "pending",
+    }
+
+
+def test_get_messages_rehydrates_pending_from_interrupt(client, monkeypatch):
+    from langchain_core.messages import HumanMessage
+
+    class FakeInterrupt:
+        value = {
+            "clarification_id": "call_1",
+            "question": "联网吗？",
+            "options": [{"id": "yes", "label": "要"}, {"id": "no", "label": "不要"}],
+            "allow_multiple": False,
+            "allow_free_text": True,
+        }
+
+    state = MagicMock()
+    state.values = {"messages": [HumanMessage(content="查股价")]}
+    state.interrupts = (FakeInterrupt(),)
+    mock_graph = MagicMock()
+    mock_graph.aget_state = AsyncMock(return_value=state)
+    monkeypatch.setattr(
+        "app.api.routes.threads._resolve_graph_for_thread",
+        lambda request, flow_id: mock_graph,
+    )
+
+    r = client.get("/v1/threads/t1/messages?flow_id=default")
+    assert r.status_code == 200
+    data = r.json()
+    assert clarification_service.get_pending("default:t1") is not None
+    assert data[-1]["clarification"]["clarificationId"] == "call_1"
+    assert data[-1]["clarification"]["status"] == "pending"
+    assert data[-1]["role"] == "assistant"
