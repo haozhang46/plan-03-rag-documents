@@ -808,20 +808,20 @@ Fix failures (especially tests asserting `done` data `"{}"` exactly — update t
 
 - [ ] **Step 2: Fix `test_chat_sse_events` done assertions**
 
-Clients that JSON.parse done data should tolerate empty object; update assertions:
+Update every assertion that expected `done` data to be exactly `"{}"` so it expects:
 
 ```python
-done = ...  # last done event
-assert json.loads(done) in ({}, {"awaiting_clarification": False}) or "awaiting_clarification" in json.loads(done)
+payload = json.loads(done_data)
+assert payload == {"awaiting_clarification": False}
 ```
 
-Prefer always emitting `done` with explicit boolean:
+Chat `event_stream` must always emit that shape (never bare `{}`):
 
 ```python
 yield {"event": "done", "data": json.dumps({"awaiting_clarification": bool(clar_events)})}
 ```
 
-Update FE to treat missing as false.
+FE treats missing/`false` as not awaiting.
 
 - [ ] **Step 3: Commit**
 
