@@ -1,3 +1,7 @@
+import type { ClarificationPayload } from "@agent-flow/shared-ui";
+
+export type { ClarificationPayload };
+
 export interface RagDataset {
   id: string;
   name: string;
@@ -84,4 +88,5 @@ export type ChatStreamEvent =
   | { type: "usage"; event: UsageEvent }
   | { type: "tool_start"; event: ToolCallEvent }
   | { type: "tool_end"; event: ToolCallEvent }
-  | { type: "done" };
+  | { type: "clarification"; event: ClarificationPayload }
+  | { type: "done"; awaiting_clarification?: boolean };

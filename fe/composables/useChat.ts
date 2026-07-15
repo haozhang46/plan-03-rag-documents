@@ -6,36 +6,10 @@ export function useChat() {
   const config = useRuntimeConfig();
   const { apiFetch } = useApiFetch();
 
-  async function* streamChat(
-    threadId: string,
-    message: string,
-    options?: {
-      flowId?: string;
-      skillNames?: string[];
-      documentIds?: string[];
-      datasetIds?: string[];
-    },
+  async function* mapSseToChatEvents(
+    body: ReadableStream<Uint8Array>,
   ): AsyncGenerator<ChatStreamEvent> {
-    const body: Record<string, unknown> = {
-      flow_id: options?.flowId ?? "default",
-      thread_id: threadId,
-      message,
-    };
-    if (options?.skillNames?.length) body.skill_names = options.skillNames;
-    if (options?.documentIds?.length) body.document_ids = options.documentIds;
-    if (options?.datasetIds?.length) body.dataset_ids = options.datasetIds;
-
-    const res = await apiFetch(`${config.public.apiBase}/v1/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-
-    if (!res.ok || !res.body) {
-      throw new Error(`Chat request failed: ${res.status}`);
-    }
-
-    for await (const event of parseSseStream(res.body)) {
+    for await (const event of parseSseStream(body)) {
       switch (event.type) {
         case "message":
           yield {
@@ -76,12 +50,73 @@ export function useChat() {
             },
           };
           break;
+        case "clarification":
+          yield { type: "clarification", event: event.event };
+          break;
         case "done":
-          yield { type: "done" };
+          yield {
+            type: "done",
+            awaiting_clarification: event.awaiting_clarification,
+          };
           break;
       }
     }
   }
 
-  return { streamChat };
+  async function* streamChat(
+    threadId: string,
+    message: string,
+    options?: {
+      flowId?: string;
+      skillNames?: string[];
+      documentIds?: string[];
+      datasetIds?: string[];
+    },
+  ): AsyncGenerator<ChatStreamEvent> {
+    const body: Record<string, unknown> = {
+      flow_id: options?.flowId ?? "default",
+      thread_id: threadId,
+      message,
+    };
+    if (options?.skillNames?.length) body.skill_names = options.skillNames;
+    if (options?.documentIds?.length) body.document_ids = options.documentIds;
+    if (options?.datasetIds?.length) body.dataset_ids = options.datasetIds;
+
+    const res = await apiFetch(`${config.public.apiBase}/v1/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok || !res.body) {
+      throw new Error(`Chat request failed: ${res.status}`);
+    }
+
+    yield* mapSseToChatEvents(res.body);
+  }
+
+  async function* answerClarification(
+    threadId: string,
+    clarificationId: string,
+    body: { selected_option_ids: string[]; free_text?: string },
+    options?: { flowId?: string },
+  ): AsyncGenerator<ChatStreamEvent> {
+    const flowId = options?.flowId ?? "default";
+    const res = await apiFetch(
+      `${config.public.apiBase}/v1/threads/${threadId}/clarifications/${clarificationId}?flow_id=${flowId}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+
+    if (!res.ok || !res.body) {
+      throw new Error(`Clarification resume failed: ${res.status}`);
+    }
+
+    yield* mapSseToChatEvents(res.body);
+  }
+
+  return { streamChat, answerClarification };
 }

@@ -60,7 +60,14 @@
     <!-- chat area -->
     <main class="flex-1 flex flex-col min-w-0">
       <div class="flex-1 overflow-y-auto p-6">
-        <ChatMessage v-for="(msg, i) in messages" :key="i" :msg="msg" :streaming="loading && i === messages.length - 1" @pick="onPick" />
+        <ChatMessage
+          v-for="(msg, i) in messages"
+          :key="i"
+          :msg="msg"
+          :streaming="loading && i === messages.length - 1"
+          @pick="onPick"
+          @clarify="onClarify"
+        />
         <div v-if="loading" class="text-gray-400 text-sm">Thinking...</div>
         <!-- Trace link -->
         <div v-if="traceUrl" class="px-6 py-1 text-xs text-blue-500">
@@ -106,10 +113,24 @@
 </template>
 
 <script setup lang="ts">
+import type { ChatStreamEvent } from "~/types";
+
 const { threads, activeThreadId, create, updateTitle, remove, toggleStar, load } =
   useThreads();
-const { messages, loading, addUserMessage, addAssistantChunk, addThinkingChunk, applyToolStart, applyToolEnd, loadFromApi } = useMessages(activeThreadId);
-const { streamChat } = useChat();
+const {
+  messages,
+  loading,
+  addUserMessage,
+  addAssistantChunk,
+  addThinkingChunk,
+  applyToolStart,
+  applyToolEnd,
+  attachClarification,
+  markClarificationSubmitting,
+  markClarificationAnswered,
+  loadFromApi,
+} = useMessages(activeThreadId);
+const { streamChat, answerClarification } = useChat();
 const {
   flows,
   flowId,
@@ -176,6 +197,67 @@ async function deleteThread(id: string) {
   await remove(id);
 }
 
+async function handleStreamEvent(event: ChatStreamEvent) {
+  switch (event.type) {
+    case "thinking":
+      addThinkingChunk(event.content);
+      break;
+    case "message":
+      addAssistantChunk(event.content, event.citations);
+      break;
+    case "trace":
+      traceUrl.value = event.event.langfuse_url;
+      break;
+    case "tool_start":
+      applyToolStart({
+        call_id: event.event.call_id,
+        name: event.event.name,
+      });
+      onNodeStart(event.event.name);
+      break;
+    case "tool_end": {
+      applyToolEnd({
+        call_id: event.event.call_id,
+        name: event.event.name,
+        output: typeof event.event.output === "string"
+          ? event.event.output
+          : JSON.stringify(event.event.output),
+        ok: true,
+      });
+      onNodeEnd(event.event.name, "success");
+      break;
+    }
+    case "usage":
+      tokenUsage.value = {
+        input: event.event.input_tokens,
+        output: event.event.output_tokens,
+        model: event.event.model,
+      };
+      break;
+    case "clarification":
+      attachClarification(event.event);
+      break;
+    case "done": {
+      const doneLastMsg = messages.value[messages.value.length - 1];
+      const keepClarificationShell =
+        !!event.awaiting_clarification ||
+        (doneLastMsg?.role === "assistant" &&
+          !!doneLastMsg.clarification &&
+          !doneLastMsg.content &&
+          !doneLastMsg.thinking);
+      if (
+        doneLastMsg?.role === "assistant" &&
+        !doneLastMsg.content &&
+        !doneLastMsg.thinking &&
+        !keepClarificationShell
+      ) {
+        messages.value.pop();
+      }
+      break;
+    }
+  }
+}
+
 async function onSend({ text }: { text: string }) {
   if (!activeThreadId.value) await newChat();
   const threadId = activeThreadId.value!;
@@ -196,54 +278,7 @@ async function onSend({ text }: { text: string }) {
         : undefined,
     });
     for await (const event of gen) {
-      switch (event.type) {
-        case "thinking":
-          addThinkingChunk(event.content);
-          break;
-        case "message":
-          addAssistantChunk(event.content, event.citations);
-          break;
-        case "trace":
-          traceUrl.value = event.event.langfuse_url;
-          break;
-        case "tool_start":
-          applyToolStart({
-            call_id: event.event.call_id,
-            name: event.event.name,
-          });
-          onNodeStart(event.event.name);
-          break;
-        case "tool_end": {
-          applyToolEnd({
-            call_id: event.event.call_id,
-            name: event.event.name,
-            output: typeof event.event.output === "string"
-              ? event.event.output
-              : JSON.stringify(event.event.output),
-            ok: true,
-          });
-          onNodeEnd(event.event.name, 'success');
-          break;
-        }
-        case "usage":
-          tokenUsage.value = {
-            input: event.event.input_tokens,
-            output: event.event.output_tokens,
-            model: event.event.model,
-          };
-          break;
-        case "done": {
-          const doneLastMsg = messages.value[messages.value.length - 1];
-          if (
-            doneLastMsg?.role === "assistant" &&
-            !doneLastMsg.content &&
-            !doneLastMsg.thinking
-          ) {
-            messages.value.pop();
-          }
-          break;
-        }
-      }
+      await handleStreamEvent(event);
     }
     const lastMsg = messages.value[messages.value.length - 1];
     if (lastMsg?.role === "user") {
@@ -256,7 +291,43 @@ async function onSend({ text }: { text: string }) {
   }
 }
 
+async function onClarify(payload: {
+  clarificationId: string;
+  selectedOptionIds: string[];
+  freeText?: string;
+}) {
+  const threadId = activeThreadId.value;
+  if (!threadId) return;
+
+  // Synchronous before await — prevents double-submit
+  markClarificationSubmitting(payload.clarificationId);
+  loading.value = true;
+
+  try {
+    const body: { selected_option_ids: string[]; free_text?: string } = {
+      selected_option_ids: payload.selectedOptionIds,
+    };
+    if (payload.freeText !== undefined) body.free_text = payload.freeText;
+
+    const gen = answerClarification(threadId, payload.clarificationId, body, {
+      flowId: flowId.value,
+    });
+    for await (const event of gen) {
+      await handleStreamEvent(event);
+    }
+    markClarificationAnswered(
+      payload.clarificationId,
+      payload.selectedOptionIds,
+      payload.freeText,
+    );
+  } catch (e) {
+    addAssistantChunk(`Error: ${(e as Error).message}`);
+  } finally {
+    loading.value = false;
+  }
+}
+
 function onPick(value: string) {
-  onSend({ text: value, attachments: [] });
+  onSend({ text: value });
 }
 </script>
