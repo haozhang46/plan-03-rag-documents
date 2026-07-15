@@ -125,7 +125,10 @@ _NODE_SKIP_NAMES: frozenset[str] = frozenset({"LangGraph"})
 
 
 async def _stream_tokens(graph, state_input, config, *, thread_id: str = ""):
-    """Yield structured SSE events from LangGraph astream_events v2."""
+    """Yield structured SSE events from LangGraph astream_events v2.
+
+    ``state_input`` may be a normal state dict or ``Command(resume=...)``.
+    """
     citations: list[str] | None = None
     total_input_tokens = 0
     total_output_tokens = 0
