@@ -300,24 +300,71 @@ def _safe_serialize(obj):
         return "[unserializable]"
 
 
+def _clarification_interrupt_value(state) -> dict | None:
+    """Return first interrupt value if it looks like a clarification payload."""
+    interrupts = getattr(state, "interrupts", None) or ()
+    if not interrupts:
+        return None
+    value = getattr(interrupts[0], "value", None)
+    if not isinstance(value, dict) or "clarification_id" not in value:
+        return None
+    return value
+
+
+def _cancelled_clarification_resume(clarification_id: str) -> dict:
+    return {
+        "clarification_id": clarification_id,
+        "cancelled": True,
+        "selected_option_ids": [],
+        "selected_labels": [],
+        "free_text": "",
+    }
+
+
+async def _drain_clarification_interrupt(graph, config, clarification_id: str) -> None:
+    """Best-effort Command(resume=cancelled); never re-raise."""
+    try:
+        await graph.ainvoke(
+            Command(resume=_cancelled_clarification_resume(clarification_id)),
+            config,
+        )
+    except Exception:
+        logger.exception(
+            "clarification.drain_failed thread_key=%s clarification_id=%s",
+            config.get("configurable", {}).get("thread_id"),
+            clarification_id,
+        )
+
+
 def _pending_clarification_sse(
     state, *, client_thread_id: str, thread_key: str
 ) -> list[dict]:
-    interrupts = getattr(state, "interrupts", None) or ()
-    if not interrupts:
-        return []
-    value = interrupts[0].value
-    if not isinstance(value, dict) or "clarification_id" not in value:
+    value = _clarification_interrupt_value(state)
+    if value is None:
         return []
 
     clarification_id = value["clarification_id"]
+    question = value.get("question")
+    options = value.get("options")
+    if not isinstance(question, str) or not isinstance(options, list):
+        return []
+
     pending = clarification_service.get_pending(thread_key)
     if pending is None:
+        try:
+            parsed_options = [ClarificationOption.model_validate(o) for o in options]
+        except Exception:
+            logger.exception(
+                "clarification.malformed_options thread_key=%s clarification_id=%s",
+                thread_key,
+                clarification_id,
+            )
+            return []
         clarification_service.create_pending(
             thread_key,
             clarification_id,
-            value["question"],
-            [ClarificationOption.model_validate(o) for o in value["options"]],
+            question,
+            parsed_options,
             value.get("allow_multiple", False),
             value.get("allow_free_text", True),
         )
@@ -328,6 +375,8 @@ def _pending_clarification_sse(
             pending.clarification_id,
             clarification_id,
         )
+        # Do not emit SSE keyed on interrupt id — answer API uses service pending.
+        return []
 
     return [
         {
@@ -335,8 +384,8 @@ def _pending_clarification_sse(
             "data": {
                 "clarification_id": clarification_id,
                 "thread_id": client_thread_id,
-                "question": value["question"],
-                "options": value["options"],
+                "question": question,
+                "options": options,
                 "allow_multiple": value.get("allow_multiple", False),
                 "allow_free_text": value.get("allow_free_text", True),
                 "status": "pending",
@@ -346,27 +395,29 @@ def _pending_clarification_sse(
 
 
 async def _cancel_pending_clarification(graph, config) -> None:
-    """Cancel any pending clarification and drain the graph interrupt."""
+    """Cancel any pending clarification and drain the graph interrupt.
+
+    After process restart, in-memory pending may be gone while the checkpointer
+    still holds a clarification interrupt — drain that orphan best-effort.
+    """
     thread_key = config["configurable"]["thread_id"]
     pending = clarification_service.get_pending(thread_key)
-    if pending is None:
+    if pending is not None:
+        clarification_service.cancel_pending(thread_key)
+        await _drain_clarification_interrupt(graph, config, pending.clarification_id)
         return
-    clarification_service.cancel_pending(thread_key)
+
     try:
-        await graph.ainvoke(
-            Command(
-                resume={
-                    "clarification_id": pending.clarification_id,
-                    "cancelled": True,
-                    "selected_option_ids": [],
-                    "selected_labels": [],
-                    "free_text": "",
-                }
-            ),
-            config,
-        )
+        state = await graph.aget_state(config)
     except Exception:
-        pass  # best-effort drain; still proceed with the new message
+        logger.exception(
+            "clarification.orphan_state_failed thread_key=%s", thread_key
+        )
+        return
+    value = _clarification_interrupt_value(state)
+    if value is None:
+        return
+    await _drain_clarification_interrupt(graph, config, value["clarification_id"])
 
 
 async def _after_stream_clarification_events(
@@ -387,6 +438,7 @@ async def _after_stream_clarification_events(
         "event": "done",
         "data": json.dumps({"awaiting_clarification": bool(clar_events)}),
     }
+
 
 def _langfuse_url(trace_id: str) -> str:
     settings = get_settings()
