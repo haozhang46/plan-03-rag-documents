@@ -65,6 +65,11 @@ async def answer_clarification(
     flow_id: str = Query("default"),
 ) -> EventSourceResponse:
     thread_key = _checkpoint_thread_id(flow_id, thread_id)
+    # Resolve graph before validate_and_answer so a failed resolve cannot
+    # leave the clarification marked answered while the interrupt remains.
+    graph = _resolve_graph_for_thread(request, flow_id)
+    config = {"configurable": {"thread_id": thread_key}}
+
     try:
         payload = clarification_service.validate_and_answer(
             thread_key,
@@ -78,9 +83,6 @@ async def answer_clarification(
         msg = str(exc)
         code = 409 if "already answered" in msg.lower() else 400
         raise HTTPException(status_code=code, detail=msg)
-
-    graph = _resolve_graph_for_thread(request, flow_id)
-    config = {"configurable": {"thread_id": thread_key}}
 
     async def event_stream():
         async for chunk in _stream_tokens(

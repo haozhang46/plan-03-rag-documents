@@ -1,7 +1,9 @@
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from langgraph.types import Command
 
 from app.agent.clarification import clarification_service
 from app.agent.models.clarification import ClarificationOption
@@ -25,6 +27,17 @@ class FakeChunk:
     def __init__(self, content: str):
         self.content = content
         self.additional_kwargs = {}
+
+
+def _parse_sse_events(body: str) -> list[tuple[str, str]]:
+    events = []
+    current_event = "message"
+    for line in body.split("\n"):
+        if line.startswith("event: "):
+            current_event = line[7:].strip()
+        elif line.startswith("data: "):
+            events.append((current_event, line[6:].strip()))
+    return events
 
 
 def test_answer_unknown_returns_404(client):
@@ -78,7 +91,10 @@ def test_answer_streams_after_resume(client, monkeypatch):
         True,
     )
 
+    astream_calls: list[tuple] = []
+
     async def fake_astream(*args, **kwargs):
+        astream_calls.append((args, kwargs))
         yield {
             "event": "on_chat_model_stream",
             "data": {"chunk": FakeChunk("ok")},
@@ -105,5 +121,21 @@ def test_answer_streams_after_resume(client, monkeypatch):
         assert resp.status_code == 200
         body = "".join(resp.iter_text())
     assert "event: message" in body
-    assert "event: done" in body
-    assert '"awaiting_clarification": true' not in body
+    done_payloads = [
+        json.loads(data)
+        for evt, data in _parse_sse_events(body)
+        if evt == "done"
+    ]
+    assert len(done_payloads) == 1
+    assert done_payloads[0]["awaiting_clarification"] is False
+    assert len(astream_calls) == 1
+    resume_input = astream_calls[0][0][0]
+    assert isinstance(resume_input, Command)
+    assert resume_input.resume == {
+        "clarification_id": "c1",
+        "question": "Q?",
+        "selected_option_ids": ["yes"],
+        "selected_labels": ["Yes"],
+        "free_text": "",
+        "cancelled": False,
+    }
