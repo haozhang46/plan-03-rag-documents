@@ -96,6 +96,7 @@ def test_should_continue_routes_tool_loop_to_finalize(monkeypatch):
 
     get_settings.cache_clear()
     msgs = [
+        HumanMessage(content="广州天气"),
         AIMessage(
             content="searching",
             tool_calls=[{"name": "web_search", "args": {"query": "a"}, "id": "1"}],
@@ -114,12 +115,52 @@ def test_should_continue_routes_tool_loop_to_finalize(monkeypatch):
     get_settings.cache_clear()
 
 
+def test_tool_loop_ignores_prior_turn_and_parallel_calls(monkeypatch):
+    """Parallel web_search in one AIMessage + prior-turn searches must not END the turn."""
+    monkeypatch.setenv("REACT_MAX_TOOL_LOOPS", "3")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+    msgs = [
+        HumanMessage(content="今天天气"),
+        AIMessage(
+            content="searching today",
+            tool_calls=[{"name": "web_search", "args": {"query": "a"}, "id": "1"}],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "b"}, "id": "2"}],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "web_search", "args": {"query": "c"}, "id": "3"}],
+        ),
+        AIMessage(content="sorry no data"),
+        HumanMessage(content="明后天天气"),
+        AIMessage(
+            content="searching tomorrow",
+            tool_calls=[
+                {"name": "web_search", "args": {"query": "明天"}, "id": "4"},
+                {"name": "web_search", "args": {"query": "后天"}, "id": "5"},
+            ],
+        ),
+    ]
+    state = {
+        "messages": msgs,
+        "react_iteration": 0,
+        "react_finalize_attempted": True,  # leftover from prior turn
+    }
+    assert _should_continue(state) == "tools"
+    get_settings.cache_clear()
+
+
 def test_should_continue_routes_tool_loop_to_fallback_after_finalize(monkeypatch):
     monkeypatch.setenv("REACT_MAX_TOOL_LOOPS", "3")
     from app.config import get_settings
 
     get_settings.cache_clear()
     msgs = [
+        HumanMessage(content="广州天气"),
         AIMessage(
             content="",
             tool_calls=[{"name": "web_search", "args": {"query": "a"}, "id": "1"}],

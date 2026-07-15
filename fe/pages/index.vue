@@ -73,7 +73,6 @@
         </div>
       </div>
       <div
-        v-if="activeThreadId || flowId || selectedSkillNames.length || selectedDatasetIds.length"
         class="px-4 py-1.5 text-xs text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-950 border-t border-green-200 dark:border-green-800 flex items-center gap-2"
       >
         <span v-if="activeThreadId" class="font-mono" title="Click to copy thread ID" style="cursor:pointer" @click="copyThreadId">{{ threadIdShort }}</span>

@@ -1,11 +1,16 @@
-# Local Elasticsearch + Kibana + Filebeat (optional; does not start with default compose).
+# Elasticsearch + Kibana + Filebeat (optional; does not start with default compose).
+#
+# Prerequisites:
+#   cp .env.observability.example .env.observability
+#   # set ELASTIC_PASSWORD (and KIBANA_PUBLIC_BASE_URL for remote)
 #
 # Start:
-#   docker compose -f docker-compose.observability.yml up -d
+#   docker compose --env-file .env.observability -f docker-compose.observability.yml up -d
 #
 # UI / API:
-#   Kibana         http://localhost:5602
-#   Elasticsearch  http://localhost:9201
+#   Kibana         http://localhost:5602  (login: elastic / $ELASTIC_PASSWORD)
+#   Elasticsearch  http://localhost:9201  (basic auth: same elastic user)
+#   Kibana→ES uses kibana_system / $KIBANA_SYSTEM_PASSWORD (not the browser login)
 #
 # Ports 9201 / 5602 avoid conflict with other local ELK (often on 9200 / 5601).
 #
@@ -19,18 +24,18 @@
 #   Or KQL: source: "host" and message: "chat.request"
 #
 # Stop / wipe:
-#   docker compose -f docker-compose.observability.yml down
-#   docker compose -f docker-compose.observability.yml down -v
+#   docker compose --env-file .env.observability -f docker-compose.observability.yml down
+#   docker compose --env-file .env.observability -f docker-compose.observability.yml down -v
 
 services:
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
-    platform: linux/arm64
     environment:
       - discovery.type=single-node
-      - xpack.security.enabled=false
+      - xpack.security.enabled=true
       - xpack.security.http.ssl.enabled=false
       - xpack.security.transport.ssl.enabled=false
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env.observability}
       - ES_JAVA_OPTS=-Xms512m -Xmx512m
       - cluster.name=agentflow-elk
     ports:
@@ -39,19 +44,28 @@ services:
       - ./config/elasticsearch/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
       - es-data:/usr/share/elasticsearch/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200 >/dev/null"]
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS -u elastic:$${ELASTIC_PASSWORD} http://127.0.0.1:9200 >/dev/null",
+        ]
       interval: 10s
       timeout: 5s
       retries: 30
-      start_period: 40s
+      start_period: 60s
 
   kibana:
     image: docker.elastic.co/kibana/kibana:8.15.3
-    platform: linux/arm64
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
-      - XPACK_SECURITY_ENABLED=false
-      - SERVER_PUBLICBASEURL=http://localhost:5602
+      # Kibana must use kibana_system (elastic superuser is rejected in 8.x)
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_SYSTEM_PASSWORD:?set KIBANA_SYSTEM_PASSWORD in .env.observability}
+      - XPACK_SECURITY_ENABLED=true
+      - SERVER_PUBLICBASEURL=${KIBANA_PUBLIC_BASE_URL:-http://localhost:5602}
+      - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY:?set KIBANA_ENCRYPTION_KEY in .env.observability}
+      - XPACK_REPORTING_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+      - XPACK_SECURITY_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
     ports:
       - "5602:5601"
     depends_on:
@@ -60,10 +74,11 @@ services:
 
   filebeat:
     image: docker.elastic.co/beats/filebeat:8.15.3
-    platform: linux/arm64
     hostname: agentflow-filebeat
     user: root
     command: ["filebeat", "-e", "-strict.perms=false"]
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env.observability}
     volumes:
       - ./config/filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
       - ./logs:/host-logs:ro

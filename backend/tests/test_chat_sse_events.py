@@ -68,6 +68,31 @@ async def _fake_astream_with_tools(*args, **kwargs):
     }
 
 
+async def _fake_astream_with_fallback(*args, **kwargs):
+    from langchain_core.messages import AIMessage
+
+    yield {
+        "event": "on_chat_model_stream",
+        "data": {"chunk": FakeChunk("正在搜索…")},
+    }
+    yield {
+        "event": "on_chain_end",
+        "name": "fallback",
+        "data": {
+            "output": {
+                "messages": [
+                    AIMessage(content="根据检索结果未能得到有效信息，请换个问法或稍后再试。")
+                ]
+            }
+        },
+    }
+    yield {
+        "event": "on_chain_end",
+        "name": "LangGraph",
+        "data": {"output": {}},
+    }
+
+
 def _parse_sse_events(body: str) -> list[tuple[str, str]]:
     """Parse SSE body into list of (event_type, data_json_string)."""
     events = []
@@ -203,3 +228,24 @@ async def test_sse_stream_yields_thinking_event():
         json.loads(data) for evt, data in events if evt == "message"
     ]
     assert message_payloads[0]["content"] == "answer"
+
+
+@pytest.mark.asyncio
+async def test_sse_stream_yields_fallback_message():
+    with _resolve_graph_patch(astream_fn=_fake_astream_with_fallback):
+        client = TestClient(app)
+        response = client.post(
+            "/v1/chat",
+            json={"thread_id": "t1", "message": "hi"},
+            headers={"Authorization": "Bearer test"},
+        )
+
+    assert response.status_code == 200
+    message_payloads = [
+        json.loads(data)
+        for evt, data in _parse_sse_events(response.text)
+        if evt == "message"
+    ]
+    contents = [p["content"] for p in message_payloads if "content" in p]
+    assert "正在搜索…" in contents
+    assert "根据检索结果未能得到有效信息，请换个问法或稍后再试。" in contents

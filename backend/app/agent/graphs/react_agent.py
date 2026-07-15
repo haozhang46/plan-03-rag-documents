@@ -36,31 +36,42 @@ def _executor_alive() -> bool:
         return False
 
 
+def _current_turn_messages(messages: list) -> list:
+    """Messages after the latest real user turn (excludes finalize nudges)."""
+    start = 0
+    for i, msg in enumerate(messages):
+        if isinstance(msg, HumanMessage) and msg.content != _FINALIZE_NUDGE:
+            start = i + 1
+    return messages[start:]
+
+
 def _detect_tool_loop(state: AgentState) -> bool:
-    """Detect if the same tool has been called consecutively too many times."""
-    messages = state["messages"]
+    """Detect consecutive same-tool *rounds* within the current user turn.
+
+    Counts each AIMessage with tool_calls as one round (parallel calls in the
+    same message count once). Prior turns are ignored so follow-ups can search.
+    """
+    messages = _current_turn_messages(state["messages"])
     max_loops = get_settings().react_max_tool_loops
 
-    # Walk backwards through AIMessages with tool_calls
     recent_tools: list[str] = []
     for msg in reversed(messages):
         if isinstance(msg, AIMessage) and msg.tool_calls:
-            for tc in msg.tool_calls:
-                recent_tools.append(tc.get("name", ""))
-        if len(recent_tools) >= max_loops:
-            break
+            names = [
+                tc.get("name", "") if isinstance(tc, dict) else getattr(tc, "name", "")
+                for tc in msg.tool_calls
+            ]
+            # One AIMessage = one round; mixed tools break the same-tool streak.
+            recent_tools.append(names[0] if len(set(names)) == 1 else "__mixed__")
+            if len(recent_tools) >= max_loops:
+                break
 
-    if not recent_tools:
-        return False
-    # Only flag if we actually found enough consecutive calls
     if len(recent_tools) < max_loops:
         return False
-
-    # Check if the last N tool calls are all the same tool
     first = recent_tools[0]
-    if all(t == first for t in recent_tools[:max_loops]):
-        return True
-    return False
+    return bool(first) and first != "__mixed__" and all(
+        t == first for t in recent_tools[:max_loops]
+    )
 
 
 def _empty_ai_content(msg: AIMessage) -> bool:

@@ -34,9 +34,11 @@ filebeat.inputs:
     processors:
       - add_docker_metadata:
           host: unix:///var/run/docker.sock
+      # Label field path is unreliable after metadata enrichment; match container name instead.
+      # Missing/wrong label made equals=false → drop_event kept ALL events (Discover stayed empty).
       - drop_event.when.not:
-          equals:
-            container.labels.com.docker.compose.project: agentflowcontainer
+          regexp:
+            container.name: "^agentflowcontainer-"
 
 processors:
   - add_fields:
@@ -68,6 +70,8 @@ setup.kibana.host: "kibana:5601"
 
 output.elasticsearch:
   hosts: ["http://elasticsearch:9200"]
+  username: elastic
+  password: "${ELASTIC_PASSWORD}"
   # Must NOT use logs-* / metrics-* / traces-* / filebeat-* prefixes (data-stream reserved)
   index: "af-logs-%{+yyyy.MM.dd}"
 

@@ -85,7 +85,13 @@ def _build_config(
 
 
 def _build_input(req: ChatRequest, explicit_skill_names: list[str] | None):
-    state_input: dict = {"messages": [HumanMessage(content=req.message)]}
+    # Reset per-turn react guards so a prior finalize/fallback does not
+    # short-circuit the next user message in the same thread.
+    state_input: dict = {
+        "messages": [HumanMessage(content=req.message)],
+        "react_finalize_attempted": False,
+        "react_iteration": 0,
+    }
     if req.document_ids:
         state_input["document_ids"] = req.document_ids
     if req.dataset_ids:
@@ -133,6 +139,18 @@ async def _stream_tokens(graph, state_input, config, *, thread_id: str = ""):
 
         elif kind == "on_chain_end" and event_name not in _NODE_SKIP_NAMES:
             yield {"event": "node_end", "data": {"node": event_name}}
+            # Fallback injects an AIMessage without going through the chat model,
+            # so stream its content explicitly for the client.
+            if event_name == "fallback":
+                output = event["data"].get("output", {})
+                for msg in (output.get("messages") or []) if isinstance(output, dict) else []:
+                    content = getattr(msg, "content", None)
+                    if (
+                        content
+                        and str(content).strip()
+                        and getattr(msg, "type", None) == "ai"
+                    ):
+                        yield {"event": "message", "data": {"content": content}}
 
         if kind == "on_chat_model_start":
             raw_input = event["data"].get("input")
