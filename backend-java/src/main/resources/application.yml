@@ -7,4 +7,4 @@ logging:
 
 agentscope:
   model: ${AGENTSCOPE_MODEL:openai:gpt-4o-mini}
-  workspace: ${AGENTSCOPE_WORKSPACE:.agentscope/workspace}
+  workspace: ${AGENTSCOPE_WORKSPACE:classpath:agentscope/workspace}
