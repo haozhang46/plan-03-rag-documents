@@ -5,7 +5,9 @@ import com.agentflow.java.api.dto.AgentEventPayload;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.UserMessage;
 import org.slf4j.MDC;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Flux;
 import reactor.util.context.Context;
 
@@ -27,7 +29,8 @@ public class AgentRuntimeService {
             String agentId, String userId, String sessionId, String message) {
         AgentProfile profile = registry
                 .get(agentId)
-                .orElseThrow(() -> new IllegalArgumentException("unknown agent: " + agentId));
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "unknown agent: " + agentId));
 
         RuntimeContext ctx = RuntimeContext.builder()
                 .userId(userId)

@@ -1,5 +1,6 @@
 package com.agentflow.java.api;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.when;
 
@@ -9,8 +10,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.reactive.WebFluxTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Flux;
 
 @WebFluxTest(controllers = ChatController.class)
@@ -43,8 +46,9 @@ class ChatControllerTest {
 
     @Test
     void unknownAgentIsNotFound() {
+        // Production path: AgentRuntimeService throws ResponseStatusException sync via orElseThrow
         when(runtime.streamChat(eq("missing"), any(), any(), any()))
-                .thenReturn(Flux.error(new IllegalArgumentException("unknown agent: missing")));
+                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "unknown agent: missing"));
 
         client.post()
                 .uri("/v1/agents/missing/chat")
@@ -53,6 +57,8 @@ class ChatControllerTest {
                     {"userId":"u1","sessionId":"s1","message":"hi"}
                     """)
                 .exchange()
-                .expectStatus().isNotFound();
+                .expectStatus().isNotFound()
+                .expectBody(String.class)
+                .value(body -> assertThat(body).contains("unknown agent:"));
     }
 }
